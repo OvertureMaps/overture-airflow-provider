@@ -50,7 +50,7 @@ dependencies = [
     "apache-airflow>=3.3.0",
     "apache-airflow-providers-amazon",
     "boto3",
-    "overture-core>=0.6.0,<3.0.0",
+    "overture-core>=2.0.0,<3.0.0",
 ]
 
 [project.optional-dependencies]

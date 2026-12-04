@@ -128,7 +128,7 @@ Installing the package also registers an Airflow UI plugin for browsing Overture
 
 ## Slack notifications
 
-`MonitoredDAG` posts failure, success and SLA alerts to Slack, one thread per DAG run, with channels and the pipeline watchers user group read from Airflow Variables. Needs the `slack` extra. See [`docs/slack-notifications.md`](docs/slack-notifications.md).
+`MonitoredDAG` posts failure, success and SLA alerts to Slack, one thread per DAG run. The caller supplies the connection, the Airflow Variables holding the channel and user group IDs, and the triage DAG id. Needs the `slack` extra. See [`docs/slack-notifications.md`](docs/slack-notifications.md).
 
 ## Agent task group
 

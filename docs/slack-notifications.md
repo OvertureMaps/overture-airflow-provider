@@ -5,7 +5,14 @@
 ```python
 from overture_airflow_provider.slack_integration import MonitoredDAG
 
-with MonitoredDAG(dag_id="my_dag", schedule=None, alert_on_failure=True):
+with MonitoredDAG(
+    dag_id="my_dag",
+    schedule=None,
+    slack_conn_id="my_slack_connection",
+    slack_channel_variable="my_alert_channel_variable",
+    triage_dag_id="my_triage_dag",
+    user_group_tags={"my-watchers-tag": "my_watchers_group_variable"},
+):
     ...
 ```
 
@@ -13,23 +20,23 @@ Install the Slack provider with `pip install "airflow-provider-overture[slack]"`
 
 ## Configuration
 
-Nothing is compiled in. Channels and the user group come from Airflow Variables, read when a notification is sent and never at parse time.
+The provider ships no connection ids, Variable names, channels, user groups or DAG ids. The caller supplies each one.
 
-| Variable | Used for |
+| Argument | Meaning |
 |---|---|
-| `slack_channel_dagfather` | Failure, success and SLA alerts (`SlackDagFather`) |
-| `slack_channel_bundle_watcher` | Bundle diff reports (`SlackBundleWatcher`) |
-| `slack_channel_adjudicator` | Adjudicator posts (`SlackAdjudicator`) |
-| `slack_user_group_pipeline_watchers` | Slack user group ID mentioned on failures and SLA misses of DAGs tagged `airflow-pipeline-watchers` |
+| `slack_conn_id` | Airflow connection holding the Slack token |
+| `slack_channel_variable` | Airflow Variable holding the alert channel ID |
+| `slack_channel` | Pins one DAG to a channel instead of reading the Variable |
+| `triage_dag_id` | DAG triggered on failure; without one, failures are not triaged |
+| `user_group_tags` | DAG tag to the Variable holding the Slack user group ID mentioned on failures and SLA misses; empty by default |
+| `saying` | `(dag_id, run_id) -> str`, a line of flavor text for the failure alert; omitted by default |
 
-A Variable that is unset, blank or unreadable skips the post and logs a warning. It never fails the DAG. The same holds for a missing Slack connection or Slack provider.
+Variables are read when a notification is sent, never at DAG parse time. A Variable that is unset, blank or unreadable, no `slack_conn_id`, a missing Slack connection or a missing Slack provider skips the post and logs a warning. It never fails the DAG.
 
-Connection ids default to `slack_dagfather`, `slack_bundle_watcher` and `slack_adjudicator`. `MonitoredDAG(slack_conn_id=..., slack_channel=...)` overrides the connection and pins one DAG to a channel.
-
-`user_group_tags` maps a DAG tag to the Variable holding its user group ID. The default maps `airflow-pipeline-watchers` to `slack_user_group_pipeline_watchers`. `pipeline_watchers_user_group()` returns that ID, or `None`, for code that builds its own messages.
+`SlackTarget(conn_id, channel_variable, channel_override)` does the same channel lookup for code that posts on its own, such as a DAG task writing a report. `user_group_mention_from_variable(variable)` returns the `<!subteam^ID>` mention for a user group ID held in a Variable, or an empty string when it is unset.
 
 ## Failure triage
 
-On failure the callback posts the alert, writes a thread marker to the scratch bucket (`dagfather/threads/`, bucket named by the `managed_bucket_scratch` Variable), and triggers the triage DAG through the Airflow REST API (MWAA `invoke_rest_api` when `AIRFLOW_ENV_NAME` is set, otherwise the local API server). The triage DAG is `triage_dag_id` (default `utility_dag_failure_triage_dag`); `triage_on_failure=False` turns triage off. `overture_airflow_provider.triage` exports the pieces a triage DAG needs: `ThreadMarker`, `read_thread_marker`, `write_thread_marker`, `triage_conf`, `trigger_triage_dag`, `AirflowApi`.
+On failure the callback posts the alert, writes a thread marker to the scratch bucket (`dagfather/threads/`, bucket named by the `managed_bucket_scratch` Variable), and triggers `triage_dag_id` through the Airflow REST API (MWAA `invoke_rest_api` when `AIRFLOW_ENV_NAME` is set, otherwise the local API server). `triage_on_failure=False` turns triage off. `overture_airflow_provider.triage` exports the pieces a triage DAG needs: `ThreadMarker`, `read_thread_marker`, `write_thread_marker`, `triage_conf`, `trigger_triage_dag`, `AirflowApi`.
 
-The Block Kit builders come from `overture_core.apis.slack`. `MonitoredDAG(saying=fn)` adds a line of flavor text, `fn(dag_id, run_id) -> str`, to the failure alert. The provider ships none.
+The Block Kit builders come from `overture_core.apis.slack`.

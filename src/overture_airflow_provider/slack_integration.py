@@ -4,20 +4,11 @@ Failure handling is deliberately thin: the callback posts the alert, records
 the run's Slack thread, and triggers a triage DAG to do the slow
 investigation work.
 
-Nothing organization-specific is compiled in. Channels and the pipeline
-watchers user group come from Airflow Variables, resolved when a notification
-is sent (never at DAG parse time); an unset Variable or a missing Slack
-connection skips the post and logs, and never fails the DAG:
-
-==================================  =======================================
-Variable                            Used for
-==================================  =======================================
-``slack_channel_dagfather``         Failure alerts (`SlackDagFather`)
-``slack_channel_bundle_watcher``    Bundle diff reports (`SlackBundleWatcher`)
-``slack_channel_adjudicator``       Adjudicator posts (`SlackAdjudicator`)
-``slack_user_group_pipeline_watchers``  Slack user group ID mentioned on
-                                    failures and SLA misses of tagged DAGs
-==================================  =======================================
+Nothing organization-specific is compiled in: the caller names the Airflow
+Variables that hold the Slack channel and each user group ID. Variables are
+resolved when a notification is sent (never at DAG parse time). An unset
+Variable or a missing Slack connection skips the post and logs, and never
+fails the DAG.
 
 Needs the ``slack`` extra (``apache-airflow-providers-slack``). The Slack
 provider is imported when a notification is sent, so DAG files that import
@@ -27,7 +18,7 @@ this module parse on installs without it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -46,25 +37,10 @@ from overture_airflow_provider.triage import (
 
 log = logging.getLogger(__name__)
 
-SLACK_CHANNEL_DAGFATHER_VARIABLE = "slack_channel_dagfather"
-SLACK_CHANNEL_BUNDLE_WATCHER_VARIABLE = "slack_channel_bundle_watcher"
-SLACK_CHANNEL_ADJUDICATOR_VARIABLE = "slack_channel_adjudicator"
-SLACK_USER_GROUP_PIPELINE_WATCHERS_VARIABLE = "slack_user_group_pipeline_watchers"
-
-# DAG tag -> Airflow Variable holding the Slack user group ID to mention.
-DEFAULT_USER_GROUP_TAGS: Mapping[str, str] = {
-    "airflow-pipeline-watchers": SLACK_USER_GROUP_PIPELINE_WATCHERS_VARIABLE,
-}
-
-# Triage DAG `MonitoredDAG` triggers on failure unless told otherwise.
-DEFAULT_TRIAGE_DAG_ID = "utility_dag_failure_triage_dag"
-
 SlackBlocks = list[dict[str, Any]]
 SlackBlocksBuilder = Callable[[str, dict[str, Any]], tuple[SlackBlocks, SlackBlocks | None]]
 
 SayingPicker = Callable[[str | None, str | None], str]
-
-_UNSET = object()
 
 
 def _variable(name: str) -> str | None:
@@ -85,57 +61,31 @@ def _slack_hook(conn_id: str) -> Any:
     return SlackHook(slack_conn_id=conn_id)
 
 
-class _ChannelVariable:
-    """Channel ID read from an Airflow Variable each time it is accessed.
+@dataclass(frozen=True)
+class SlackTarget:
+    """Where a bot posts: a Slack connection and the channel to post to.
 
-    Works on the class and on instances, so ``SlackAdjudicator.channel`` and
-    ``SlackAdjudicator().channel`` both resolve. An instance's
-    ``channel_override`` wins when it has one.
+    The channel is ``channel_override`` when set, otherwise the value of the
+    Airflow Variable named by ``channel_variable``, read each time ``channel``
+    is accessed. It is None, and logged, when neither is set.
     """
 
-    def __init__(self, variable: str):
-        self.variable = variable
+    conn_id: str
+    channel_variable: str | None = None
+    channel_override: str | None = None
 
-    def __get__(self, instance: Any, owner: type | None = None) -> str | None:
-        override = getattr(instance, "channel_override", None)
-        if override:
-            return override
-        channel = _variable(self.variable)
+    @property
+    def channel(self) -> str | None:
+        if self.channel_override:
+            return self.channel_override
+        channel = _variable(self.channel_variable) if self.channel_variable else None
         if channel is None:
             log.warning(
-                "Slack channel not configured: set the Airflow Variable '%s'",
-                self.variable,
+                "Slack channel not configured: pass channel_override, or set the "
+                "Airflow Variable named by channel_variable (%r)",
+                self.channel_variable,
             )
         return channel
-
-
-@dataclass(frozen=True)
-class SlackDagFather:
-    """Dagfather alerts. ``channel_override`` (the ``slack_channel`` kwarg)
-    pins one DAG to a fixed channel; otherwise the channel is the
-    ``slack_channel_dagfather`` Variable."""
-
-    conn_id: str = "slack_dagfather"
-    channel_override: str | None = None
-    channel = _ChannelVariable(SLACK_CHANNEL_DAGFATHER_VARIABLE)
-
-
-@dataclass(frozen=True)
-class SlackAdjudicator:
-    """Adjudicator posts: channel from ``slack_channel_adjudicator``."""
-
-    conn_id: str = "slack_adjudicator"
-    channel_override: str | None = None
-    channel = _ChannelVariable(SLACK_CHANNEL_ADJUDICATOR_VARIABLE)
-
-
-@dataclass(frozen=True)
-class SlackBundleWatcher:
-    """Bundle diff monitoring reports: channel from ``slack_channel_bundle_watcher``."""
-
-    conn_id: str = "slack_bundle_watcher"
-    channel_override: str | None = None
-    channel = _ChannelVariable(SLACK_CHANNEL_BUNDLE_WATCHER_VARIABLE)
 
 
 def user_group_mention(group_id: str | None) -> str:
@@ -147,17 +97,17 @@ def user_group_mention(group_id: str | None) -> str:
     return f"<!subteam^{group_id}>" if group_id else ""
 
 
-def pipeline_watchers_user_group() -> str | None:
-    """Slack user group ID of the pipeline watchers, or None when the
-    ``slack_user_group_pipeline_watchers`` Variable is unset."""
-    return _variable(SLACK_USER_GROUP_PIPELINE_WATCHERS_VARIABLE)
+def user_group_mention_from_variable(variable: str) -> str:
+    """Mention of the user group whose ID is in Airflow Variable ``variable``,
+    or "" when the Variable is unset."""
+    return user_group_mention(_variable(variable))
 
 
 class MonitoredDAG(DAG):
     """
     DAG with automatic Slack notifications on failure, success, and SLA miss.
-    Posts only when the Slack connection and the channel Variable are
-    configured (see the module docstring); otherwise it logs and carries on.
+    Posts only when the Slack connection and a channel are configured (see
+    the module docstring); otherwise it logs and carries on.
 
     All notifications for one DAG run share a single Slack thread. The first
     alert opens it and stores a marker (``dagfather/threads/`` in the scratch
@@ -170,28 +120,30 @@ class MonitoredDAG(DAG):
     dag-processor with a hard timeout, so nothing slow happens here.
 
     Extra constructor kwargs:
-        slack_conn_id / slack_channel: override the Dagfather connection/channel.
+        slack_conn_id: Slack connection for the alerts.
+        slack_channel_variable: Airflow Variable holding the alert channel ID.
+        slack_channel: pin the alert channel instead of reading the Variable.
         alert_on_failure / alert_on_success / alert_on_sla_miss: which events post.
         slack_blocks: custom (event, context) -> (blocks, reply_blocks) builder.
         triage_on_failure: trigger the triage DAG on failure (default True).
-        triage_dag_id: the triage DAG to trigger (default `DEFAULT_TRIAGE_DAG_ID`).
-        user_group_tags: DAG tag -> Variable holding the user group ID to
-            mention (default `DEFAULT_USER_GROUP_TAGS`).
+        triage_dag_id: the triage DAG to trigger; without one, failures are
+            not triaged.
+        user_group_tags: DAG tag -> Airflow Variable holding the user group ID
+            to mention on failures and SLA misses; empty by default.
         saying: ``(dag_id, run_id) -> str`` picking a line for the failure
             alert's footer; omitted by default. The caller owns the text.
     """
 
     def __init__(self, *args, **kwargs):
-        slack_conn_id = kwargs.pop("slack_conn_id", _UNSET)
-        slack_channel = kwargs.pop("slack_channel", _UNSET)
-        self._slack = SlackDagFather(
-            conn_id=(SlackDagFather.conn_id if slack_conn_id is _UNSET else slack_conn_id),
-            channel_override=None if slack_channel is _UNSET else slack_channel,
+        self._slack = SlackTarget(
+            conn_id=kwargs.pop("slack_conn_id", None) or "",
+            channel_variable=kwargs.pop("slack_channel_variable", None),
+            channel_override=kwargs.pop("slack_channel", None),
         )
 
         self.triage_on_failure = kwargs.pop("triage_on_failure", True)
-        self.triage_dag_id = kwargs.pop("triage_dag_id", DEFAULT_TRIAGE_DAG_ID)
-        self.user_group_tags = dict(kwargs.pop("user_group_tags", None) or DEFAULT_USER_GROUP_TAGS)
+        self.triage_dag_id = kwargs.pop("triage_dag_id", None)
+        self.user_group_tags = dict(kwargs.pop("user_group_tags", None) or {})
         self.saying: SayingPicker | None = kwargs.pop("saying", None)
         self.alert_on_failure = kwargs.pop("alert_on_failure", True)
         self.alert_on_success = kwargs.pop("alert_on_success", False)

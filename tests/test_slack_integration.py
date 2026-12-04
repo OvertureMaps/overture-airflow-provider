@@ -10,12 +10,8 @@ from overture_core.apis.slack import all_text
 
 from overture_airflow_provider import slack_integration as si
 from overture_airflow_provider.slack_integration import (
-    DEFAULT_TRIAGE_DAG_ID,
     MonitoredDAG,
-    SlackAdjudicator,
-    SlackBundleWatcher,
-    SlackDagFather,
-    pipeline_watchers_user_group,
+    SlackTarget,
     user_group_mention,
 )
 from overture_airflow_provider.triage import ThreadMarker
@@ -23,11 +19,12 @@ from overture_airflow_provider.triage import ThreadMarker
 MODULE = "overture_airflow_provider.slack_integration"
 DAG_ID = "my_dag"
 RUN_ID = "manual__2026-01-01T00:00:00+00:00"
+TRIAGE_DAG_ID = "my_triage_dag"
 BLOCKS = [{"type": "section", "text": {"type": "mrkdwn", "text": "boom"}}]
+# Variable names are the caller's choice; these stand in for any.
 VARIABLES = {
     "slack_channel_dagfather": "C-dagfather",
     "slack_channel_bundle_watcher": "C-bundle",
-    "slack_channel_adjudicator": "C-adjudicator",
     "slack_user_group_pipeline_watchers": "S1",
 }
 
@@ -36,6 +33,12 @@ def _make_dag(**kwargs) -> MonitoredDAG:
     kwargs.setdefault("dag_id", DAG_ID)
     kwargs.setdefault("start_date", datetime(2026, 1, 1, tzinfo=UTC))
     kwargs.setdefault("schedule", None)
+    kwargs.setdefault("slack_conn_id", "conn")
+    kwargs.setdefault("slack_channel_variable", "slack_channel_dagfather")
+    kwargs.setdefault("triage_dag_id", TRIAGE_DAG_ID)
+    kwargs.setdefault(
+        "user_group_tags", {"airflow-pipeline-watchers": "slack_user_group_pipeline_watchers"}
+    )
     return MonitoredDAG(**kwargs)
 
 
@@ -243,7 +246,7 @@ class TestFailureCallback:
             created_at=marker.created_at,
         )
         conf, triage_dag_id = plumbing.trigger.call_args.args
-        assert triage_dag_id == DEFAULT_TRIAGE_DAG_ID
+        assert triage_dag_id == TRIAGE_DAG_ID
         assert conf["dag_id"] == DAG_ID
         assert conf["run_id"] == RUN_ID
         assert conf["channel"] == "C-dagfather"
@@ -546,20 +549,33 @@ class TestBuildBlocks:
 
 
 class TestChannelsAndVariables:
-    def test_channels_come_from_variables(self, variables):
-        assert SlackDagFather().channel == "C-dagfather"
-        assert SlackBundleWatcher().channel == "C-bundle"
-        assert SlackAdjudicator().channel == "C-adjudicator"
+    def test_channel_comes_from_the_named_variable(self, variables):
+        target = SlackTarget("conn", channel_variable="slack_channel_bundle_watcher")
 
-    def test_class_level_access_for_callers_without_an_instance(self, variables):
-        assert SlackAdjudicator.channel == "C-adjudicator"
-        assert SlackAdjudicator.conn_id == "slack_adjudicator"
+        assert target.channel == "C-bundle"
 
     def test_unset_variable_is_none_and_logged(self, variables, caplog):
         variables.pop("slack_channel_bundle_watcher")
+        target = SlackTarget("conn", channel_variable="slack_channel_bundle_watcher")
 
-        assert SlackBundleWatcher().channel is None
+        assert target.channel is None
         assert "slack_channel_bundle_watcher" in caplog.text
+
+    def test_no_variable_and_no_override_is_none(self, variables):
+        assert SlackTarget("conn").channel is None
+
+    def test_override_wins_over_the_variable(self, variables):
+        target = SlackTarget("conn", "slack_channel_dagfather", channel_override="C-pinned")
+
+        assert target.channel == "C-pinned"
+
+    def test_dag_without_channel_config_skips_the_post(self, variables):
+        dag = MonitoredDAG(dag_id=DAG_ID, schedule=None)
+
+        with patch(f"{MODULE}._slack_hook") as factory:
+            assert dag.notify_slack(BLOCKS) is None
+
+        factory.assert_not_called()
 
     def test_slack_channel_kwarg_pins_the_channel(self, variables):
         variables.clear()
@@ -567,12 +583,12 @@ class TestChannelsAndVariables:
 
         assert dag._slack.channel == "C-pinned"
 
-    def test_pipeline_watchers_user_group(self, variables):
-        assert pipeline_watchers_user_group() == "S1"
+    def test_user_group_mention_from_variable(self, variables):
+        assert si.user_group_mention_from_variable("slack_user_group_pipeline_watchers") == (
+            "<!subteam^S1>"
+        )
         variables.pop("slack_user_group_pipeline_watchers")
-        assert pipeline_watchers_user_group() is None
-
-    def test_user_group_mention(self):
+        assert si.user_group_mention_from_variable("slack_user_group_pipeline_watchers") == ""
         assert user_group_mention("S1") == "<!subteam^S1>"
         assert user_group_mention(None) == ""
 

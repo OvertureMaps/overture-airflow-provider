@@ -301,7 +301,7 @@ class MonitoredDAG(DAG):
             else None
         )
         log.info(
-            "Dagfather notify event=%s dag_id=%s run_id=%s thread_ts=%s new_thread=%s",
+            "Slack notify event=%s dag_id=%s run_id=%s thread_ts=%s new_thread=%s",
             event,
             dag_id,
             run_id,
@@ -328,7 +328,7 @@ class MonitoredDAG(DAG):
                 winner = self._read_marker(dag_id, run_id)
                 if winner is not None:
                     log.warning(
-                        "Dagfather: thread %s for %s/%s already recorded by a "
+                        "Slack alerts: thread %s for %s/%s already recorded by a "
                         "concurrent post; reusing it",
                         winner.thread_ts,
                         dag_id,

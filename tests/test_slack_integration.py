@@ -1,4 +1,4 @@
-"""MonitoredDAG: the thin Dagfather callback."""
+"""MonitoredDAG: the thin Slack alert callback."""
 
 import enum
 from datetime import UTC, datetime, timedelta
@@ -23,7 +23,7 @@ TRIAGE_DAG_ID = "my_triage_dag"
 BLOCKS = [{"type": "section", "text": {"type": "mrkdwn", "text": "boom"}}]
 # Variable names are the caller's choice; these stand in for any.
 VARIABLES = {
-    "slack_channel_dagfather": "C-dagfather",
+    "slack_channel_alerts": "C-alerts",
     "slack_channel_bundle_watcher": "C-bundle",
     "slack_user_group_pipeline_watchers": "S1",
 }
@@ -34,7 +34,7 @@ def _make_dag(**kwargs) -> MonitoredDAG:
     kwargs.setdefault("start_date", datetime(2026, 1, 1, tzinfo=UTC))
     kwargs.setdefault("schedule", None)
     kwargs.setdefault("slack_conn_id", "conn")
-    kwargs.setdefault("slack_channel_variable", "slack_channel_dagfather")
+    kwargs.setdefault("slack_channel_variable", "slack_channel_alerts")
     kwargs.setdefault("triage_dag_id", TRIAGE_DAG_ID)
     kwargs.setdefault(
         "user_group_tags", {"airflow-pipeline-watchers": "slack_user_group_pipeline_watchers"}
@@ -117,12 +117,12 @@ class TestNotifySlack:
 
         assert ts == "111.000"
         message = hook.call.call_args.kwargs["json"]
-        assert message["channel"] == "C-dagfather"
+        assert message["channel"] == "C-alerts"
         assert message["blocks"] == BLOCKS
         assert "thread_ts" not in message
 
     def test_unset_channel_variable_skips_the_post(self, hook, variables, caplog):
-        variables.pop("slack_channel_dagfather")
+        variables.pop("slack_channel_alerts")
         dag = _make_dag()
 
         assert dag.notify_slack(BLOCKS) is None
@@ -211,7 +211,7 @@ class TestNotifySlack:
         assert "thread_ts" not in hook.call.call_args.kwargs["json"]
         marker = plumbing.write.call_args.args[0]
         assert (marker.dag_id, marker.run_id) == (DAG_ID, RUN_ID)
-        assert (marker.channel, marker.thread_ts) == ("C-dagfather", "111.000")
+        assert (marker.channel, marker.thread_ts) == ("C-alerts", "111.000")
 
     def test_explicit_thread_ts_wins_over_dag_run(self, hook, plumbing):
         dag = _make_dag()
@@ -249,7 +249,7 @@ class TestFailureCallback:
         assert marker == ThreadMarker(
             dag_id=DAG_ID,
             run_id=RUN_ID,
-            channel="C-dagfather",
+            channel="C-alerts",
             thread_ts="111.000",
             created_at=marker.created_at,
         )
@@ -257,7 +257,7 @@ class TestFailureCallback:
         assert triage_dag_id == TRIAGE_DAG_ID
         assert conf["dag_id"] == DAG_ID
         assert conf["run_id"] == RUN_ID
-        assert conf["channel"] == "C-dagfather"
+        assert conf["channel"] == "C-alerts"
         assert conf["thread_ts"] == "111.000"
         assert conf["dag_run_url"] == "http://af/run"
         assert conf["reason"] == "task_failure"
@@ -320,11 +320,11 @@ class TestFailureCallback:
         assert conf["dag_id"] == DAG_ID
         assert conf["run_id"] == RUN_ID
         assert conf["thread_ts"] == ""
-        assert conf["channel"] == "C-dagfather"
+        assert conf["channel"] == "C-alerts"
 
     def test_unset_channel_does_not_fail_the_callback(self, hook, plumbing, variables):
         """No Variable, no post and no marker; triage still gets the run."""
-        variables.pop("slack_channel_dagfather")
+        variables.pop("slack_channel_alerts")
         dag = _make_dag()
 
         dag._on_failure(_failure_context(dag))
@@ -560,7 +560,7 @@ class TestChannelsAndVariables:
         assert SlackTarget("conn").channel is None
 
     def test_override_wins_over_the_variable(self, variables):
-        target = SlackTarget("conn", "slack_channel_dagfather", channel_override="C-pinned")
+        target = SlackTarget("conn", "slack_channel_alerts", channel_override="C-pinned")
 
         assert target.channel == "C-pinned"
 

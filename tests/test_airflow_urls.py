@@ -1,4 +1,4 @@
-"""Tests for Airflow 3 UI deep links used in Dagfather posts."""
+"""Tests for Airflow 3 UI deep links used in Slack alert posts."""
 
 from unittest.mock import patch
 

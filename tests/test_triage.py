@@ -1,4 +1,4 @@
-"""Tests for the Dagfather plumbing: thread markers, REST transport, triage trigger."""
+"""Tests for the Slack alert plumbing: thread markers, REST transport, triage trigger."""
 
 import json
 from unittest.mock import MagicMock, patch
@@ -151,8 +151,8 @@ class TestAirflowApi:
 
     def test_from_environment_picks_local_otherwise(self, monkeypatch):
         monkeypatch.delenv("AIRFLOW_ENV_NAME", raising=False)
-        monkeypatch.setenv("DAGFATHER_API_USER", "me")
-        monkeypatch.setenv("DAGFATHER_API_PASSWORD", "secret")
+        monkeypatch.setenv("TRIAGE_API_USER", "me")
+        monkeypatch.setenv("TRIAGE_API_PASSWORD", "secret")
         conf = MagicMock()
         conf.get.side_effect = lambda section, key, fallback="": {
             ("core", "execution_api_server_url"): "http://api-server:8080/execution/",

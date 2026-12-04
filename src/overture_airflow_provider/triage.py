@@ -1,4 +1,4 @@
-"""Dagfather plumbing shared by ``MonitoredDAG`` and a failure-triage DAG.
+"""Slack alert plumbing shared by ``MonitoredDAG`` and a failure-triage DAG.
 
 A DAG-level ``on_failure_callback`` runs inside a dag-processor subprocess
 with a hard timeout and, on Airflow 3, without access to the run's task
@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
-logger = logging.getLogger("airflow.task.dagfather")
+logger = logging.getLogger("airflow.task.slack_notifications")
 
 
 def run_id_key(run_id: str) -> str:
@@ -100,7 +100,7 @@ class ThreadMarkerStore:
 
             return Variable.get(self.bucket_variable, default=None)  # noqa: AIR003 — resolved when a callback runs, not at parse time
         except Exception as exc:  # noqa: BLE001 — markers are best-effort
-            logger.warning("Dagfather: Variable %s unavailable: %s", self.bucket_variable, exc)
+            logger.warning("Slack alerts: Variable %s unavailable: %s", self.bucket_variable, exc)
             return None
 
     def read(self, dag_id: str, run_id: str, bucket: str | None = None) -> ThreadMarker | None:
@@ -121,7 +121,7 @@ class ThreadMarkerStore:
             code = _error_code(exc)
             if code not in ("NoSuchKey", "404"):
                 logger.warning(
-                    "Dagfather: thread marker read failed for %s/%s: %s",
+                    "Slack alerts: thread marker read failed for %s/%s: %s",
                     dag_id,
                     run_id,
                     exc,
@@ -155,13 +155,13 @@ class ThreadMarkerStore:
             code = _error_code(exc)
             if code in ("PreconditionFailed", "412"):
                 logger.info(
-                    "Dagfather: thread marker for %s/%s already exists; keeping it",
+                    "Slack alerts: thread marker for %s/%s already exists; keeping it",
                     marker.dag_id,
                     marker.run_id,
                 )
             else:
                 logger.warning(
-                    "Dagfather: thread marker write failed for %s/%s: %s",
+                    "Slack alerts: thread marker write failed for %s/%s: %s",
                     marker.dag_id,
                     marker.run_id,
                     exc,
@@ -227,7 +227,7 @@ class MwaaApi(AirflowApi):
 class LocalApi(AirflowApi):
     """A local API server (e.g. docker-compose) authenticated with a FAB
     username/password JWT. Credentials default to ``airflow``/``airflow`` and
-    can be overridden with ``DAGFATHER_API_USER`` / ``DAGFATHER_API_PASSWORD``."""
+    can be overridden with ``TRIAGE_API_USER`` / ``TRIAGE_API_PASSWORD``."""
 
     def __init__(self, base_url: str, username: str, password: str):
         self.base_url = base_url.rstrip("/")
@@ -249,8 +249,8 @@ class LocalApi(AirflowApi):
             base_url = conf.get("api", "base_url", fallback="http://localhost:8080")
         return cls(
             base_url=base_url,
-            username=os.environ.get("DAGFATHER_API_USER", "airflow"),
-            password=os.environ.get("DAGFATHER_API_PASSWORD", "airflow"),
+            username=os.environ.get("TRIAGE_API_USER", "airflow"),
+            password=os.environ.get("TRIAGE_API_PASSWORD", "airflow"),
         )
 
     def _headers(self) -> dict[str, str]:
@@ -318,7 +318,7 @@ def trigger_triage_dag(
     triage DAG itself.
     """
     if conf.get("dag_id") == triage_dag_id:
-        logger.info("Dagfather: not triaging the triage DAG")
+        logger.info("Slack alerts: not triaging the triage DAG")
         return None
     try:
         api = api or AirflowApi.from_environment()
@@ -329,7 +329,7 @@ def trigger_triage_dag(
         )
         run_id = response.get("dag_run_id")
         logger.info(
-            "Dagfather: triggered %s run %s for %s/%s",
+            "Slack alerts: triggered %s run %s for %s/%s",
             triage_dag_id,
             run_id,
             conf.get("dag_id"),
@@ -338,7 +338,7 @@ def trigger_triage_dag(
         return run_id
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "Dagfather: could not trigger %s for %s/%s (Slack alert already posted): %s",
+            "Slack alerts: could not trigger %s for %s/%s (Slack alert already posted): %s",
             triage_dag_id,
             conf.get("dag_id"),
             conf.get("run_id"),

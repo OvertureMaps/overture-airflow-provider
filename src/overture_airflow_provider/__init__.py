@@ -8,6 +8,9 @@ Public surface (lazily loaded — see ``__getattr__``):
     AwsGlueClusterSize, DatabricksClusterSize, WherobotsClusterSize
     PackageRegistryConfig, ArtifactStoreConfig, IcebergConfig,
     GlueConfig, DatabricksConfig, WherobotsConfig  – caller-facing config
+    MonitoredDAG                      – DAG with Slack failure/success alerts
+    agent_runner_task_group, AgentPackage, GitHubAppConfig
+                                      – AI agent task group on the ``runner-agent`` image
 
 Symbols are imported lazily so that ``import overture_airflow_provider`` does
 not pull in ``airflow.models`` (and its platform-specific deps) unless the
@@ -25,12 +28,15 @@ except PackageNotFoundError:  # package not installed (e.g. source checkout)
 
 # name -> (submodule, attribute)
 _LAZY_IMPORTS = {
+    "AgentPackage": ("agent_runner", "AgentPackage"),
     "ArtifactStoreConfig": ("config", "ArtifactStoreConfig"),
     "AwsGlueClusterSize": ("cluster_sizing", "AwsGlueClusterSize"),
     "DatabricksClusterSize": ("cluster_sizing", "DatabricksClusterSize"),
     "DatabricksConfig": ("config", "DatabricksConfig"),
     "GlueConfig": ("config", "GlueConfig"),
+    "GitHubAppConfig": ("agent_runner", "GitHubAppConfig"),
     "IcebergConfig": ("config", "IcebergConfig"),
+    "MonitoredDAG": ("slack_integration", "MonitoredDAG"),
     "PackageRegistryConfig": ("config", "PackageRegistryConfig"),
     "RenderResult": ("render", "RenderResult"),
     "ReportIssueConfig": ("config", "ReportIssueConfig"),
@@ -39,6 +45,7 @@ _LAZY_IMPORTS = {
     "SparkSedona": ("spark", "SparkSedona"),
     "WherobotsClusterSize": ("cluster_sizing", "WherobotsClusterSize"),
     "WherobotsConfig": ("config", "WherobotsConfig"),
+    "agent_runner_task_group": ("agent_runner", "agent_runner_task_group"),
     "render_spark_job": ("render", "render_spark_job"),
     "spark_agnostic_mapped_task_group": (
         "spark_agnostic_taskgroup",
@@ -64,6 +71,11 @@ def __getattr__(name: str) -> Any:
 
 
 if TYPE_CHECKING:
+    from overture_airflow_provider.agent_runner import (  # noqa: F401
+        AgentPackage,
+        GitHubAppConfig,
+        agent_runner_task_group,
+    )
     from overture_airflow_provider.cluster_sizing import (  # noqa: F401
         AwsGlueClusterSize,
         DatabricksClusterSize,
@@ -83,6 +95,7 @@ if TYPE_CHECKING:
         RenderResult,
         render_spark_job,
     )
+    from overture_airflow_provider.slack_integration import MonitoredDAG  # noqa: F401
     from overture_airflow_provider.spark import (  # noqa: F401
         SparkFamily,
         SparkImpl,

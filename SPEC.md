@@ -73,6 +73,11 @@ python_package_utils         ← CodeArtifact pip/maven HTTP clients (overture_c
 
 links.py                     ← SparkJobLink + ReportIssueLink (extra-links)
 _report_issue.py             ← pluggable issue tracker (IssueTracker ABC, GitHub built in)
+
+slack_integration.py         ← MonitoredDAG: Slack alerts (connection, channel and user group Variables from the caller)
+triage.py                    ← thread markers + triage-DAG trigger (REST transport)
+airflow_urls.py              ← Airflow 3 UI deep links
+agent_runner.py              ← agent_runner_task_group on the runner-agent image
 ```
 
 ## Task graph

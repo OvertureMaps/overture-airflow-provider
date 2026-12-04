@@ -44,6 +44,7 @@ Optional extras for platforms that need additional SDKs:
 ```bash
 pip install "airflow-provider-overture[databricks]"
 pip install "airflow-provider-overture[wherobots]"
+pip install "airflow-provider-overture[slack]"
 pip install "airflow-provider-overture[all]"
 ```
 
@@ -124,6 +125,14 @@ Set `spark_cluster_size_name` (for example `"large-himem"`) to pick a specific W
 ## Bundle Inspector plugin
 
 Installing the package also registers an Airflow UI plugin for browsing Overture bundles in S3. See [`docs/bundle-inspector.md`](docs/bundle-inspector.md).
+
+## Slack notifications
+
+`MonitoredDAG` posts failure and success alerts to Slack, one thread per DAG run. The caller supplies the connection, the Airflow Variables holding the channel and user group IDs, and the triage DAG id. Needs the `slack` extra. See [`docs/slack-notifications.md`](docs/slack-notifications.md).
+
+## Agent task group
+
+`agent_runner_task_group` runs an AI agent on the `runner-agent` image at an exact version, with a worker-minted CodeArtifact index URL. See [`docs/agent-runner.md`](docs/agent-runner.md).
 
 ## Reference
 

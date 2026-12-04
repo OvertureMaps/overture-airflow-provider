@@ -32,6 +32,7 @@ agent_runner_task_group(
     network_config=...,
     ecs_task_builder_factory=...,
     ecs_cluster=...,
+    region="<aws region>",
     image_registry="<account>.dkr.ecr.<region>.amazonaws.com",
     image_repository="<ecr repository holding the runner-agent image>",
 )

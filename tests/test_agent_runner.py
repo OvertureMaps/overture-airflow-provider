@@ -70,6 +70,7 @@ def _task_group(**overrides):
         "network_config": {"awsvpcConfiguration": {}},
         "ecs_task_builder_factory": MagicMock(),
         "ecs_cluster": "cluster",
+        "region": "us-west-2",
         "image_registry": REGISTRY,
         "image_repository": REPOSITORY,
         "github_app": GITHUB_APP,
@@ -259,6 +260,34 @@ class TestAgentEnvironment:
     def test_unknown_repo_context_rejected(self, repo_context):
         with pytest.raises(ValueError, match="unknown repo_context"):
             agent_environment("x", PACKAGE, repo_context=repo_context)
+
+
+class TestPythonPackages:
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            "my-agent>=1",
+            "my-agent==1.*",
+            "my-agent~=1.2",
+            "my-agent",
+            "my-agent==1.0 other>=2",
+            "",
+        ],
+    )
+    def test_only_exact_pins_are_accepted(self, spec):
+        with pytest.raises(ValueError, match="exact pins"):
+            AgentPackage(image_version="1.2.3", module="m", python_packages=spec)
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            "my-agent==1.2.3",
+            "my-agent[extra]==1.2.3 other_pkg==2.0.0",
+            "overture_agents=={{ var.value.agents_version }}",
+        ],
+    )
+    def test_exact_pins_and_templated_versions_are_accepted(self, spec):
+        AgentPackage(image_version="1.2.3", module="m", python_packages=spec)
 
 
 class TestImageVersion:

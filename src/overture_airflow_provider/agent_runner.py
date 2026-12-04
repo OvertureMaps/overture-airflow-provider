@@ -91,6 +91,20 @@ def _validate_image_version(version: str) -> None:
         )
 
 
+# Jinja expressions are filled in at run time, so only the literal text is checked.
+_JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+_EXACT_PIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[^\s=<>!~*,;]+")
+
+
+def _validate_python_packages(spec: str) -> None:
+    requirements = _JINJA.sub("x", spec).split()
+    if not requirements or not all(_EXACT_PIN.fullmatch(r) for r in requirements):
+        raise ValueError(
+            "python_packages must be space-separated exact pins (name==version, "
+            f"no ranges or wildcards), got {spec!r}"
+        )
+
+
 @dataclass(frozen=True)
 class AgentPackage:
     """Agent code for the ``runner-agent`` image, which installs it at start.
@@ -109,6 +123,7 @@ class AgentPackage:
 
     def __post_init__(self) -> None:
         _validate_image_version(self.image_version)
+        _validate_python_packages(self.python_packages)
 
 
 @dataclass(frozen=True)
@@ -314,13 +329,13 @@ def agent_runner_task_group(
     network_config: dict[str, Any],
     ecs_task_builder_factory: Callable[..., Any],
     ecs_cluster: str,
+    region: str,
     image_registry: str | Mapping[str, str],
     image_repository: str,
     image_registry_variable: str | None = None,
     image_uri: str | None = None,
     repo_context: RepoContext = "clone",
     github_app: GitHubAppConfig | None = None,
-    region: str | None = None,
     cpu: str = "4096",
     memory: str = "30720",
     ephemeral_storage_gib: int = 100,
@@ -358,13 +373,10 @@ def agent_runner_task_group(
             configuration reaches the container and its task role needs no
             Secrets Manager access.
         github_app: GitHub App settings; required for ``repo_context="clone"``.
-        region: AWS region for ECS and logs; defaults to the caller's region.
+        region: AWS region for ECS and logs.
         cpu, memory, ephemeral_storage_gib: Fargate sizing.
     """
-    from overture_core.cloud.aws.core import get_region
     from overture_serverless.backends.fargate import fargate_task_group
-
-    region = region or get_region()
 
     def _run_operator(**kwargs) -> EcsRunTaskOperator:
         kwargs["overrides"]["containerOverrides"][0]["command"] = command

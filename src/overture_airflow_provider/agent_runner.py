@@ -1,23 +1,11 @@
-"""ECS Fargate task group that runs an AI agent on the ``runner-agent`` image.
+"""ECS Fargate task group for an agent that runs on a ``runner-agent`` image.
 
-``runner-agent`` is a runtime with no agent code: when it starts it installs
-the Python packages named in ``PYTHON_PACKAGES`` from a CodeArtifact PyPI
-index and runs ``AGENT_MODULE`` with ``python -m``. The DAG pins the image at
-an exact ``major.minor.patch`` version and the agent code at exact ``==``
-pins, so upgrading either is a reviewed change.
+Builds on ``overture_serverless``'s ``fargate_task_group``. Adds the image
+reference with its ``image`` DAG param override, the container environment
+(`agent_environment`), and a run operator that mints ``PIP_INDEX_URL`` on the
+worker and trusts the agent's exit code over a child-process OOM kill.
 
-What this module adds on top of ``overture_serverless``'s generic
-``fargate_task_group``:
-
-- the ``runner-agent`` image reference and its ``image`` DAG param override
-- the container environment the image reads (`agent_environment`)
-- a run operator that mints a CodeArtifact ``PIP_INDEX_URL`` on the worker
-  (masked in logs, never stored) and trusts the agent's exit code over an
-  OOM kill of one of its child processes
-
-Everything deployment-specific is passed in by the caller: the ECS cluster,
-network configuration, task builder, image registry, CodeArtifact
-coordinates and GitHub App settings.
+The caller supplies every deployment-specific value.
 """
 
 from __future__ import annotations
@@ -37,16 +25,12 @@ from overture_airflow_provider.config import PackageRegistryConfig
 
 _SEMVER = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", re.ASCII)
 
-# How the container obtains its repo checkout. ``clone``: fresh shallow clone
-# authenticated with a GitHub App (the task role must read the PEM). ``none``:
-# no checkout and no GitHub credentials, for agents that read untrusted text
-# (task logs) with shell access, so a prompt injection has no secret to
-# exfiltrate.
+# How the container gets its repo checkout: ``clone`` authenticates with a
+# GitHub App, ``none`` passes no checkout and no GitHub credentials.
 RepoContext = Literal["clone", "none"]
 
-# ECS sets a container's ``reason`` to this when the kernel OOM-kills *any*
-# process in it — including an ad-hoc query subprocess the agent recovers
-# from — even if the container itself then exits 0.
+# ECS sets a container's ``reason`` to this when the kernel OOM-kills any
+# process in it, even if the container itself then exits 0.
 OOM_REASON_PREFIX = "OutOfMemoryError"
 
 

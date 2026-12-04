@@ -8,7 +8,7 @@ Public surface (lazily loaded — see ``__getattr__``):
     AwsGlueClusterSize, DatabricksClusterSize, WherobotsClusterSize
     PackageRegistryConfig, ArtifactStoreConfig, IcebergConfig,
     GlueConfig, DatabricksConfig, WherobotsConfig  – caller-facing config
-    MonitoredDAG                      – DAG with Slack failure/success/SLA alerts
+    MonitoredDAG                      – DAG with Slack failure/success alerts
     agent_runner_task_group, AgentPackage, GitHubAppConfig
                                       – AI agent task group on the ``runner-agent`` image
 

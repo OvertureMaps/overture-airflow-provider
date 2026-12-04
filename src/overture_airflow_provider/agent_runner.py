@@ -364,8 +364,13 @@ def agent_runner_task_group(
     from overture_core.cloud.aws.core import get_region
     from overture_serverless.backends.fargate import fargate_task_group
 
+    region = region or get_region()
+
     def _run_operator(**kwargs) -> EcsRunTaskOperator:
         kwargs["overrides"]["containerOverrides"][0]["command"] = command
+        # fargate_task_group passes the region only as the log region, so the
+        # launch and reattach calls would otherwise use the connection's region.
+        kwargs.setdefault("region_name", region)
         # The operator needs the ``prefix/container`` stream prefix to tail
         # awslogs; the container definition itself uses the bare prefix.
         kwargs["awslogs_stream_prefix"] = f"ecs/{agent}"
@@ -394,7 +399,7 @@ def agent_runner_task_group(
         cpu=cpu,
         memory=memory,
         ephemeral_storage_gib=ephemeral_storage_gib,
-        region=region or get_region(),
+        region=region,
         ecs_cluster=ecs_cluster,
         log_group=f"/ecs/{agent}",
         container_name=agent,

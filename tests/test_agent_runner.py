@@ -344,6 +344,18 @@ class TestTaskGroup:
     def test_image_uri_overrides_the_default(self):
         assert _task_group(image_uri="img")["image_uri"] == "img"
 
+    def test_region_reaches_the_run_operator(self):
+        factory = _task_group(region="eu-west-1")["run_operator_factory"]
+
+        op = factory(
+            task_id="execute_job",
+            cluster="c",
+            task_definition="td",
+            overrides={"containerOverrides": [{"name": "agent"}]},
+        )
+
+        assert op.region_name == "eu-west-1"
+
     def test_run_operator_mints_the_index_url_and_reattaches(self):
         factory = _task_group()["run_operator_factory"]
 

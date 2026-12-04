@@ -123,6 +123,17 @@ class TestThreadMarkerStore:
         assert STORE.write(marker, bucket="no-such-bucket") is False
         assert STORE.read(DAG_ID, RUN_ID, bucket="no-such-bucket") is None
 
+    def test_errors_without_a_response_do_not_raise(self):
+        """Non-botocore errors (``response`` missing or None) are plain failures."""
+        error = RuntimeError("boom")
+        error.response = None
+        client = MagicMock()
+        client.get_object.side_effect = error
+        client.put_object.side_effect = error
+        with patch("boto3.client", return_value=client):
+            assert STORE.read(DAG_ID, RUN_ID, bucket=BUCKET) is None
+            assert STORE.write(ThreadMarker(DAG_ID, RUN_ID, "C", "1"), bucket=BUCKET) is False
+
     def test_from_dict_tolerates_missing_created_at(self):
         marker = ThreadMarker.from_dict(
             {"dag_id": "d", "run_id": "r", "channel": "C", "thread_ts": 12.5}

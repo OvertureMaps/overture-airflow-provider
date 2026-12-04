@@ -334,9 +334,9 @@ class TestFailureCallback:
         conf = plumbing.trigger.call_args.args[0]
         assert (conf["channel"], conf["thread_ts"]) == ("", "")
 
-    def test_losing_the_marker_race_skips_triage(self, hook, plumbing):
-        """Two overlapping callbacks both open a thread; only the one whose
-        conditional marker write landed triggers triage."""
+    def test_losing_the_marker_race_reuses_the_thread_and_still_triggers(self, hook, plumbing):
+        """The winner may be a plain notify_slack post that never triggered
+        triage, so the loser reuses its thread and dispatches triage anyway."""
         dag = _make_dag()
         winner = ThreadMarker(DAG_ID, RUN_ID, "C1", "0.999")
         plumbing.read.side_effect = [None, winner]
@@ -346,7 +346,8 @@ class TestFailureCallback:
 
         plumbing.write.assert_called_once()
         assert plumbing.read.call_count == 2
-        plumbing.trigger.assert_not_called()
+        conf = plumbing.trigger.call_args.args[0]
+        assert (conf["channel"], conf["thread_ts"]) == ("C1", "0.999")
 
     def test_marker_write_failure_without_a_winner_still_triggers(self, hook, plumbing):
         """S3 down (or no scratch bucket) must not lose the investigation."""
@@ -480,13 +481,6 @@ class TestBuildBlocks:
 
         assert dag._get_user_group_mentions() == "<!subteam^S1>"
 
-    def test_sla_miss_mentions_the_group(self, plumbing):
-        dag = _make_dag(tags=["airflow-pipeline-watchers"])
-
-        blocks, _ = dag._build_blocks("sla_miss", _failure_context(dag))
-
-        assert blocks[1]["text"]["text"] == "*CC:* <!subteam^S1>"
-
     def test_saying_is_opt_in(self, plumbing):
         picker = MagicMock(return_value="Leave the gun.")
         dag = _make_dag(saying=picker)
@@ -529,19 +523,12 @@ class TestBuildBlocks:
         assert [b["type"] for b in blocks] == ["header", "actions"]
         assert reply is None
 
-    def test_sla_miss_keeps_its_details_reply(self, plumbing):
+    def test_failed_details_reply_keeps_the_thread(self, hook):
+        """The root posted, so its ts must survive a failing details reply."""
         dag = _make_dag()
+        hook.call.side_effect = [{"ts": "111.000"}, RuntimeError("rate_limited")]
 
-        blocks, reply = dag._build_blocks("sla_miss", _failure_context(dag))
-
-        assert blocks[0]["text"]["text"] == f":warning: DAG {DAG_ID} missed SLA"
-        labels = [f["text"].split("\n")[0] for f in reply[0]["fields"]]
-        assert labels == [
-            "*Event Time*",
-            "*Lifespan*",
-            "*Run ID*",
-            "*Airflow Environment*",
-        ]
+        assert dag.notify_slack(BLOCKS, reply_blocks=BLOCKS) == "111.000"
 
     def test_fallback_text_uses_header(self, plumbing):
         dag = _make_dag()

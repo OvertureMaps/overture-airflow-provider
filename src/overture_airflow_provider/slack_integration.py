@@ -104,7 +104,7 @@ def user_group_mention_from_variable(variable: str) -> str:
 
 class MonitoredDAG(DAG):
     """
-    DAG with automatic Slack notifications on failure, success, and SLA miss.
+    DAG with automatic Slack notifications on failure and success.
     Posts only when the Slack connection and a channel are configured (see
     the module docstring); otherwise it logs and carries on.
 
@@ -126,13 +126,13 @@ class MonitoredDAG(DAG):
         thread_markers: `ThreadMarkerStore` holding one thread marker per DAG run.
         environment_variable: Airflow Variable holding the environment name
             shown in alerts; "Unknown" without it.
-        alert_on_failure / alert_on_success / alert_on_sla_miss: which events post.
+        alert_on_failure / alert_on_success: which events post.
         slack_blocks: custom (event, context) -> (blocks, reply_blocks) builder.
         triage_on_failure: trigger the triage DAG on failure (default True).
         triage_dag_id: the triage DAG to trigger; without one, failures are
             not triaged.
         user_group_tags: DAG tag -> Airflow Variable holding the user group ID
-            to mention on failures and SLA misses; empty by default.
+            to mention on failures; empty by default.
         saying: ``(dag_id, run_id) -> str`` picking a line for the failure
             alert's footer; omitted by default. The caller owns the text.
     """
@@ -152,15 +152,12 @@ class MonitoredDAG(DAG):
         self.saying: SayingPicker | None = kwargs.pop("saying", None)
         self.alert_on_failure = kwargs.pop("alert_on_failure", True)
         self.alert_on_success = kwargs.pop("alert_on_success", False)
-        self.alert_on_sla_miss = kwargs.pop("alert_on_sla_miss", False)
         self.slack_blocks: SlackBlocksBuilder | None = kwargs.pop("slack_blocks", None)
 
         if self.alert_on_failure:
             kwargs.setdefault("on_failure_callback", self._on_failure)
         if self.alert_on_success:
             kwargs.setdefault("on_success_callback", self._on_success)
-        if self.alert_on_sla_miss:
-            kwargs.setdefault("sla_miss_callback", self._on_sla_miss)
 
         super().__init__(*args, **kwargs)
 
@@ -242,15 +239,18 @@ class MonitoredDAG(DAG):
                     self._record_thread(dag_run, channel, thread_ts)
 
             if reply_blocks:
-                hook.call(
-                    "chat.postMessage",
-                    json={
-                        "channel": channel,
-                        "thread_ts": thread_ts,
-                        "text": "Details",
-                        "blocks": reply_blocks,
-                    },
-                )
+                try:
+                    hook.call(
+                        "chat.postMessage",
+                        json={
+                            "channel": channel,
+                            "thread_ts": thread_ts,
+                            "text": "Details",
+                            "blocks": reply_blocks,
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001 — details are best-effort
+                    log.warning("Slack details reply failed (message was posted): %s", exc)
 
             if reply_file:
                 try:
@@ -279,20 +279,6 @@ class MonitoredDAG(DAG):
 
     def _on_success(self, context: dict[str, Any]) -> None:
         self._notify("success", context)
-
-    def _on_sla_miss(self, dag, task_list, blocking_task_list, slas, blocking_tis) -> None:
-        # Note: sla_miss_callback is deprecated in Airflow 3.x (use "deadline alerts")
-        self._notify(
-            "sla_miss",
-            {
-                "dag": dag,
-                "dag_id": getattr(dag, "dag_id", None),
-                "task_list": task_list,
-                "blocking_task_list": blocking_task_list,
-                "slas": slas,
-                "blocking_tis": blocking_tis,
-            },
-        )
 
     def _notify(self, event: str, context: dict[str, Any]) -> None:
         blocks, reply_blocks = self._build_blocks(event, context)
@@ -334,19 +320,22 @@ class MonitoredDAG(DAG):
             )
             if not self._write_marker(marker):
                 # The write is conditional: a False with a marker now present
-                # means an overlapping callback for this run beat us to it and
-                # has already triggered triage. Any other failure (no bucket,
-                # S3 down) still goes on to trigger.
+                # means an overlapping post for this run won the thread.
+                # Reuse its thread, but still dispatch triage: the winner may
+                # be a plain notify_slack post that never triggered it. A
+                # second failure callback can therefore trigger triage twice,
+                # which the triage DAG has to tolerate.
                 winner = self._read_marker(dag_id, run_id)
                 if winner is not None:
                     log.warning(
                         "Dagfather: thread %s for %s/%s already recorded by a "
-                        "concurrent callback; skipping duplicate triage",
+                        "concurrent post; reusing it",
                         winner.thread_ts,
                         dag_id,
                         run_id,
                     )
-                    return
+                    marker = winner
+                    channel = winner.channel
 
         if event == "failure" and self._triage_enabled:
             # Everything slow (logs, Glue, GitHub, the AI agent) happens in
@@ -441,29 +430,10 @@ class MonitoredDAG(DAG):
         if event == "failure":
             return self._build_failure_blocks(context, dag_id, run_id)
 
-        icons = {"success": ":white_check_mark:", "sla_miss": ":warning:"}
-        verbs = {"success": "succeeded", "sla_miss": "missed SLA"}
-        main_blocks = [sb.header(f"{icons[event]} DAG {dag_id} {verbs[event]}")]
-
-        if event == "sla_miss":
-            if mentions := self._get_user_group_mentions():
-                main_blocks.append(sb.section(f"*CC:* {mentions}"))
-
+        main_blocks = [sb.header(f":white_check_mark: DAG {dag_id} succeeded")]
         if dag_run_url := self._dag_run_url(dag_run):
             main_blocks.append(sb.actions(sb.button("View DAG Run", dag_run_url)))
-
-        if event != "sla_miss":
-            return main_blocks, None
-
-        event_dt, runtime = self._get_timing(event, context, dag_run)
-        reply_blocks = self._build_reply_blocks(
-            event_dt=event_dt,
-            runtime=runtime,
-            run_id=run_id,
-            dag_conf=getattr(dag_run, "conf", None) or {},
-        )
-
-        return main_blocks, reply_blocks
+        return main_blocks, None
 
     def _build_failure_blocks(
         self, context: dict[str, Any], dag_id: str | None, run_id: str | None
@@ -557,29 +527,6 @@ class MonitoredDAG(DAG):
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
         return f"<!date^{int(dt.timestamp())}^{{date_short_pretty}} at {{time}}|{fallback}>"
-
-    def _build_reply_blocks(
-        self,
-        event_dt: datetime | None,
-        runtime: timedelta | None,
-        run_id: str | None,
-        dag_conf: dict,
-    ) -> SlackBlocks:
-        """Details reply for SLA misses (failures put this in the root)."""
-        blocks = sb.fields(
-            [
-                ("Event Time", f"`{self._format_datetime(event_dt)}`"),
-                ("Lifespan", f"`{self._fmt_duration(runtime)}`"),
-                ("Run ID", f"`{run_id or 'Unknown'}`"),
-                ("Airflow Environment", f"`{self._get_environment()}`"),
-            ]
-        )
-
-        if dag_conf:
-            blocks.append(sb.section("*DAG Parameters*"))
-            blocks.append(sb.kv_table(dag_conf))
-
-        return blocks
 
     # ─────────────────────────────────────────────────────────────────────────
     # Helpers

@@ -44,6 +44,15 @@ def utc_now_iso() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _error_code(exc: Exception) -> str | None:
+    """The AWS error code of a botocore error, or None for any other exception."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return None
+    error = response.get("Error")
+    return error.get("Code") if isinstance(error, dict) else None
+
+
 @dataclass(frozen=True)
 class ThreadMarker:
     """Identity of the Slack thread opened for one DAG run."""
@@ -109,7 +118,7 @@ class ThreadMarkerStore:
             )
             return ThreadMarker.from_dict(json.loads(body))
         except Exception as exc:  # noqa: BLE001 — missing marker is the common case
-            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            code = _error_code(exc)
             if code not in ("NoSuchKey", "404"):
                 logger.warning(
                     "Dagfather: thread marker read failed for %s/%s: %s",
@@ -143,7 +152,7 @@ class ThreadMarkerStore:
             )
             return True
         except Exception as exc:  # noqa: BLE001
-            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            code = _error_code(exc)
             if code in ("PreconditionFailed", "412"):
                 logger.info(
                     "Dagfather: thread marker for %s/%s already exists; keeping it",

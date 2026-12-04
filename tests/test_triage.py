@@ -10,13 +10,10 @@ from overture_airflow_provider.triage import (
     LocalApi,
     MwaaApi,
     ThreadMarker,
-    read_thread_marker,
+    ThreadMarkerStore,
     run_id_key,
-    scratch_bucket,
-    thread_marker_key,
     triage_conf,
     trigger_triage_dag,
-    write_thread_marker,
 )
 
 DAG_ID = "dataset_osm_ingest_dag"
@@ -24,6 +21,7 @@ TRIAGE_DAG_ID = "my_triage_dag"
 RUN_ID = "manual__2026-10-10T00:35:00+00:00"
 RUN_ID_KEY = "manual__2026-10-10T00%3A35%3A00%2B00%3A00"  # S3 keys
 BUCKET = "scratch-bucket"
+STORE = ThreadMarkerStore(bucket_variable="my_bucket_var", prefix="my/markers/")
 
 
 class _ClientError(Exception):
@@ -75,37 +73,35 @@ class FakeApi(AirflowApi):
 class TestRunIdKeys:
     def test_s3_keys_percent_encode_the_run_id(self):
         assert run_id_key(RUN_ID) == RUN_ID_KEY
-        assert thread_marker_key(DAG_ID, RUN_ID) == f"dagfather/threads/{DAG_ID}/{RUN_ID_KEY}.json"
+        assert STORE.key(DAG_ID, RUN_ID) == f"my/markers/{DAG_ID}/{RUN_ID_KEY}.json"
 
     def test_distinct_run_ids_never_share_a_key(self):
         assert run_id_key("manual:a") != run_id_key("manual_a")
         assert run_id_key("a/b") != run_id_key("a_b")
 
 
-class TestScratchBucket:
-    def test_reads_the_named_variable(self):
+class TestThreadMarkerStore:
+    def test_bucket_is_read_from_the_named_variable(self):
         with patch("airflow.sdk.Variable.get", return_value="b") as get:
-            assert scratch_bucket("my_bucket_var") == "b"
+            assert STORE.bucket() == "b"
         get.assert_called_once_with("my_bucket_var", default=None)
 
     def test_unreadable_variable_is_none(self):
         with patch("airflow.sdk.Variable.get", side_effect=RuntimeError("no db")):
-            assert scratch_bucket() is None
+            assert STORE.bucket() is None
 
-
-class TestThreadMarker:
     def test_roundtrip(self, s3):
         marker = ThreadMarker(DAG_ID, RUN_ID, "C123", "1700000000.000100")
 
-        assert write_thread_marker(marker, bucket=BUCKET) is True
-        assert read_thread_marker(DAG_ID, RUN_ID, bucket=BUCKET) == marker
+        assert STORE.write(marker, bucket=BUCKET) is True
+        assert STORE.read(DAG_ID, RUN_ID, bucket=BUCKET) == marker
 
-        stored = json.loads(s3.objects[(BUCKET, thread_marker_key(DAG_ID, RUN_ID))])
+        stored = json.loads(s3.objects[(BUCKET, STORE.key(DAG_ID, RUN_ID))])
         assert stored["thread_ts"] == "1700000000.000100"
         assert stored["created_at"]
 
     def test_missing_marker_is_none(self, s3):
-        assert read_thread_marker(DAG_ID, "other_run", bucket=BUCKET) is None
+        assert STORE.read(DAG_ID, "other_run", bucket=BUCKET) is None
 
     def test_first_write_wins(self, s3):
         """Overlapping callbacks: the second write is rejected and the first
@@ -113,19 +109,19 @@ class TestThreadMarker:
         first = ThreadMarker(DAG_ID, RUN_ID, "C1", "1.0")
         second = ThreadMarker(DAG_ID, RUN_ID, "C1", "2.0")
 
-        assert write_thread_marker(first, bucket=BUCKET) is True
-        assert write_thread_marker(second, bucket=BUCKET) is False
-        assert read_thread_marker(DAG_ID, RUN_ID, bucket=BUCKET) == first
+        assert STORE.write(first, bucket=BUCKET) is True
+        assert STORE.write(second, bucket=BUCKET) is False
+        assert STORE.read(DAG_ID, RUN_ID, bucket=BUCKET) == first
 
     def test_no_bucket_is_a_noop(self):
-        with patch("overture_airflow_provider.triage.scratch_bucket", return_value=None):
-            assert read_thread_marker(DAG_ID, RUN_ID) is None
-            assert write_thread_marker(ThreadMarker(DAG_ID, RUN_ID, "C", "1")) is False
+        with patch.object(ThreadMarkerStore, "bucket", return_value=None):
+            assert STORE.read(DAG_ID, RUN_ID) is None
+            assert STORE.write(ThreadMarker(DAG_ID, RUN_ID, "C", "1")) is False
 
     def test_s3_failure_does_not_raise(self, s3):
         marker = ThreadMarker(DAG_ID, RUN_ID, "C", "1")
-        assert write_thread_marker(marker, bucket="no-such-bucket") is False
-        assert read_thread_marker(DAG_ID, RUN_ID, bucket="no-such-bucket") is None
+        assert STORE.write(marker, bucket="no-such-bucket") is False
+        assert STORE.read(DAG_ID, RUN_ID, bucket="no-such-bucket") is None
 
     def test_from_dict_tolerates_missing_created_at(self):
         marker = ThreadMarker.from_dict(

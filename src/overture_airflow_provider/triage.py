@@ -28,11 +28,6 @@ from urllib.parse import quote
 
 logger = logging.getLogger("airflow.task.dagfather")
 
-# Scratch-bucket layout: one marker object per DAG run.
-THREAD_MARKER_PREFIX = "dagfather/threads"
-# Airflow Variable naming the scratch bucket the markers live in.
-SCRATCH_BUCKET_VARIABLE = "managed_bucket_scratch"
-
 
 def run_id_key(run_id: str) -> str:
     """run_id as an S3 key segment: percent-encoded so distinct run ids never
@@ -45,23 +40,8 @@ def utc_now_iso() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Scratch bucket + thread marker
+# Thread markers
 # ---------------------------------------------------------------------------
-
-
-def scratch_bucket(variable: str = SCRATCH_BUCKET_VARIABLE) -> str | None:
-    """The scratch bucket named by ``variable``, or None when it is unavailable."""
-    try:
-        from airflow.sdk import Variable
-
-        return Variable.get(variable, default=None)  # noqa: AIR003 — resolved when a callback or task runs, not at parse time
-    except Exception as exc:  # noqa: BLE001 — marker is best-effort
-        logger.warning("Dagfather: Variable %s unavailable: %s", variable, exc)
-        return None
-
-
-def thread_marker_key(dag_id: str, run_id: str) -> str:
-    return f"{THREAD_MARKER_PREFIX}/{dag_id}/{run_id_key(run_id)}.json"
 
 
 @dataclass(frozen=True)
@@ -88,71 +68,96 @@ class ThreadMarker:
         )
 
 
-def read_thread_marker(dag_id: str, run_id: str, bucket: str | None = None) -> ThreadMarker | None:
-    """The run's thread marker, or None when there is none (or S3 is unavailable)."""
-    bucket = bucket or scratch_bucket()
-    if not bucket:
-        return None
-    try:
-        import boto3
+@dataclass(frozen=True)
+class ThreadMarkerStore:
+    """S3 location of the thread markers, one object per DAG run.
 
-        body = (
-            boto3.client("s3")
-            .get_object(Bucket=bucket, Key=thread_marker_key(dag_id, run_id))["Body"]
-            .read()
-        )
-        return ThreadMarker.from_dict(json.loads(body))
-    except Exception as exc:  # noqa: BLE001 — missing marker is the common case
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-        if code not in ("NoSuchKey", "404"):
-            logger.warning(
-                "Dagfather: thread marker read failed for %s/%s: %s",
-                dag_id,
-                run_id,
-                exc,
-            )
-        return None
-
-
-def write_thread_marker(marker: ThreadMarker, bucket: str | None = None) -> bool:
-    """Persist the marker unless one already exists; returns False (and logs)
-    when it was not written.
-
-    The write is conditional (``IfNoneMatch="*"``) so two overlapping
-    callbacks for the same run — a retry, or a cleared run failing again
-    before the first marker lands — cannot both claim the thread: the loser
-    gets False and should defer to the marker that won.
+    Attributes:
+        bucket_variable: Airflow Variable naming the bucket. Read each time a
+            marker is accessed, never at DAG parse time.
+        prefix: Key prefix of the marker objects within the bucket.
     """
-    bucket = bucket or scratch_bucket()
-    if not bucket:
-        return False
-    try:
-        import boto3
 
-        boto3.client("s3").put_object(
-            Bucket=bucket,
-            Key=thread_marker_key(marker.dag_id, marker.run_id),
-            Body=json.dumps(marker.to_dict()).encode(),
-            ContentType="application/json",
-            IfNoneMatch="*",
-        )
-        return True
-    except Exception as exc:  # noqa: BLE001
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-        if code in ("PreconditionFailed", "412"):
-            logger.info(
-                "Dagfather: thread marker for %s/%s already exists; keeping it",
-                marker.dag_id,
-                marker.run_id,
+    bucket_variable: str
+    prefix: str
+
+    def key(self, dag_id: str, run_id: str) -> str:
+        return f"{self.prefix.strip('/')}/{dag_id}/{run_id_key(run_id)}.json"
+
+    def bucket(self) -> str | None:
+        """The bucket named by ``bucket_variable``, or None when unavailable."""
+        try:
+            from airflow.sdk import Variable
+
+            return Variable.get(self.bucket_variable, default=None)  # noqa: AIR003 — resolved when a callback runs, not at parse time
+        except Exception as exc:  # noqa: BLE001 — markers are best-effort
+            logger.warning("Dagfather: Variable %s unavailable: %s", self.bucket_variable, exc)
+            return None
+
+    def read(self, dag_id: str, run_id: str, bucket: str | None = None) -> ThreadMarker | None:
+        """The run's thread marker, or None when there is none (or S3 is unavailable)."""
+        bucket = bucket or self.bucket()
+        if not bucket:
+            return None
+        try:
+            import boto3
+
+            body = (
+                boto3.client("s3")
+                .get_object(Bucket=bucket, Key=self.key(dag_id, run_id))["Body"]
+                .read()
             )
-        else:
-            logger.warning(
-                "Dagfather: thread marker write failed for %s/%s: %s",
-                marker.dag_id,
-                marker.run_id,
-                exc,
+            return ThreadMarker.from_dict(json.loads(body))
+        except Exception as exc:  # noqa: BLE001 — missing marker is the common case
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code not in ("NoSuchKey", "404"):
+                logger.warning(
+                    "Dagfather: thread marker read failed for %s/%s: %s",
+                    dag_id,
+                    run_id,
+                    exc,
+                )
+            return None
+
+    def write(self, marker: ThreadMarker, bucket: str | None = None) -> bool:
+        """Persist the marker unless one already exists; returns False (and logs)
+        when it was not written.
+
+        The write is conditional (``IfNoneMatch="*"``) so two overlapping
+        callbacks for the same run — a retry, or a cleared run failing again
+        before the first marker lands — cannot both claim the thread: the loser
+        gets False and should defer to the marker that won.
+        """
+        bucket = bucket or self.bucket()
+        if not bucket:
+            return False
+        try:
+            import boto3
+
+            boto3.client("s3").put_object(
+                Bucket=bucket,
+                Key=self.key(marker.dag_id, marker.run_id),
+                Body=json.dumps(marker.to_dict()).encode(),
+                ContentType="application/json",
+                IfNoneMatch="*",
             )
-        return False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in ("PreconditionFailed", "412"):
+                logger.info(
+                    "Dagfather: thread marker for %s/%s already exists; keeping it",
+                    marker.dag_id,
+                    marker.run_id,
+                )
+            else:
+                logger.warning(
+                    "Dagfather: thread marker write failed for %s/%s: %s",
+                    marker.dag_id,
+                    marker.run_id,
+                    exc,
+                )
+            return False
 
 
 # ---------------------------------------------------------------------------

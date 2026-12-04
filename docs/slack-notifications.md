@@ -28,6 +28,7 @@ The provider ships no connection ids, Variable names, channels, user groups or D
 | `slack_channel_variable` | Airflow Variable holding the alert channel ID |
 | `slack_channel` | Pins one DAG to a channel instead of reading the Variable |
 | `triage_dag_id` | DAG triggered on failure; without one, failures are not triaged |
+| `thread_markers` | `ThreadMarkerStore(bucket_variable, prefix)`: where the per-run thread markers live in S3; without one, each alert opens its own thread |
 | `user_group_tags` | DAG tag to the Variable holding the Slack user group ID mentioned on failures and SLA misses; empty by default |
 | `saying` | `(dag_id, run_id) -> str`, a line of flavor text for the failure alert; omitted by default |
 
@@ -37,6 +38,8 @@ Variables are read when a notification is sent, never at DAG parse time. A Varia
 
 ## Failure triage
 
-On failure the callback posts the alert, writes a thread marker to the scratch bucket (`dagfather/threads/`, bucket named by the `managed_bucket_scratch` Variable), and triggers `triage_dag_id` through the Airflow REST API (MWAA `invoke_rest_api` when `AIRFLOW_ENV_NAME` is set, otherwise the local API server). `triage_on_failure=False` turns triage off. `overture_airflow_provider.triage` exports the pieces a triage DAG needs: `ThreadMarker`, `read_thread_marker`, `write_thread_marker`, `triage_conf`, `trigger_triage_dag`, `AirflowApi`.
+On failure the callback posts the alert, writes a thread marker, and triggers `triage_dag_id` through the Airflow REST API (MWAA `invoke_rest_api` when `AIRFLOW_ENV_NAME` is set, otherwise the local API server). `triage_on_failure=False` turns triage off.
+
+Thread markers live in S3 and are optional. Pass `thread_markers=ThreadMarkerStore(bucket_variable=..., prefix=...)` to give each DAG run one thread; the caller names the Variable holding the bucket and the key prefix. Without a store, each alert opens its own thread. `overture_airflow_provider.triage` exports the pieces a triage DAG needs: `ThreadMarker`, `ThreadMarkerStore`, `triage_conf`, `trigger_triage_dag`, `AirflowApi`.
 
 The Block Kit builders come from `overture_core.apis.slack`.

@@ -29,10 +29,9 @@ from overture_airflow_provider._airflow_compat import DAG
 from overture_airflow_provider.airflow_urls import dag_run_url, task_instance_url
 from overture_airflow_provider.triage import (
     ThreadMarker,
-    read_thread_marker,
+    ThreadMarkerStore,
     triage_conf,
     trigger_triage_dag,
-    write_thread_marker,
 )
 
 log = logging.getLogger(__name__)
@@ -109,10 +108,11 @@ class MonitoredDAG(DAG):
     Posts only when the Slack connection and a channel are configured (see
     the module docstring); otherwise it logs and carries on.
 
-    All notifications for one DAG run share a single Slack thread. The first
-    alert opens it and stores a marker (``dagfather/threads/`` in the scratch
-    bucket) so later alerts for the same run — a cleared run failing again, a
-    subsequent success, triage replies — are appended to it.
+    All notifications for one DAG run share a single Slack thread when
+    ``thread_markers`` is set. The first alert opens it and stores a marker in
+    S3 so later alerts for the same run — a cleared run failing again, a
+    subsequent success, triage replies — are appended to it. Without it, each
+    alert opens its own thread.
 
     On failure the callback also triggers the triage DAG, which reads the
     failed tasks' logs, posts the clues and a diagnosis into the thread, and
@@ -123,6 +123,7 @@ class MonitoredDAG(DAG):
         slack_conn_id: Slack connection for the alerts.
         slack_channel_variable: Airflow Variable holding the alert channel ID.
         slack_channel: pin the alert channel instead of reading the Variable.
+        thread_markers: `ThreadMarkerStore` holding one thread marker per DAG run.
         alert_on_failure / alert_on_success / alert_on_sla_miss: which events post.
         slack_blocks: custom (event, context) -> (blocks, reply_blocks) builder.
         triage_on_failure: trigger the triage DAG on failure (default True).
@@ -141,6 +142,7 @@ class MonitoredDAG(DAG):
             channel_override=kwargs.pop("slack_channel", None),
         )
 
+        self.thread_markers: ThreadMarkerStore | None = kwargs.pop("thread_markers", None)
         self.triage_on_failure = kwargs.pop("triage_on_failure", True)
         self.triage_dag_id = kwargs.pop("triage_dag_id", None)
         self.user_group_tags = dict(kwargs.pop("user_group_tags", None) or {})
@@ -292,7 +294,7 @@ class MonitoredDAG(DAG):
 
         # One thread per DAG run: a cleared run that fails again, or later
         # succeeds, lands in the thread its first alert opened.
-        marker = read_thread_marker(dag_id, run_id) if dag_id and run_id else None
+        marker = self._read_marker(dag_id, run_id) if dag_id and run_id else None
         channel = marker.channel if marker else self._slack.channel
         thread_ts = self.notify_slack(
             blocks,
@@ -318,12 +320,12 @@ class MonitoredDAG(DAG):
                 channel=channel,
                 thread_ts=thread_ts,
             )
-            if not write_thread_marker(marker):
+            if not self._write_marker(marker):
                 # The write is conditional: a False with a marker now present
                 # means an overlapping callback for this run beat us to it and
                 # has already triggered triage. Any other failure (no bucket,
                 # S3 down) still goes on to trigger.
-                winner = read_thread_marker(dag_id, run_id)
+                winner = self._read_marker(dag_id, run_id)
                 if winner is not None:
                     log.warning(
                         "Dagfather: thread %s for %s/%s already recorded by a "
@@ -352,20 +354,24 @@ class MonitoredDAG(DAG):
                 self.triage_dag_id,
             )
 
-    @staticmethod
-    def _marker_for(dag_run: Any) -> ThreadMarker | None:
+    def _read_marker(self, dag_id: str, run_id: str) -> ThreadMarker | None:
+        return self.thread_markers.read(dag_id, run_id) if self.thread_markers else None
+
+    def _write_marker(self, marker: ThreadMarker) -> bool:
+        return self.thread_markers.write(marker) if self.thread_markers else False
+
+    def _marker_for(self, dag_run: Any) -> ThreadMarker | None:
         dag_id = getattr(dag_run, "dag_id", None)
         run_id = getattr(dag_run, "run_id", None)
         if not dag_id or not run_id:
             return None
-        return read_thread_marker(str(dag_id), str(run_id))
+        return self._read_marker(str(dag_id), str(run_id))
 
-    @staticmethod
-    def _record_thread(dag_run: Any, channel: str, thread_ts: str) -> None:
+    def _record_thread(self, dag_run: Any, channel: str, thread_ts: str) -> None:
         dag_id = getattr(dag_run, "dag_id", None)
         run_id = getattr(dag_run, "run_id", None)
         if dag_id and run_id:
-            write_thread_marker(
+            self._write_marker(
                 ThreadMarker(
                     dag_id=str(dag_id),
                     run_id=str(run_id),

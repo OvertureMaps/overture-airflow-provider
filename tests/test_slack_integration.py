@@ -92,8 +92,8 @@ def hook(variables):
 def plumbing(variables):
     """Thread-marker and trigger seams around _notify."""
     with (
-        patch(f"{MODULE}.read_thread_marker") as read,
-        patch(f"{MODULE}.write_thread_marker") as write,
+        patch.object(MonitoredDAG, "_read_marker") as read,
+        patch.object(MonitoredDAG, "_write_marker") as write,
         patch(f"{MODULE}.trigger_triage_dag") as trigger,
         patch.object(MonitoredDAG, "_get_environment", return_value="Managed dev"),
         patch.object(MonitoredDAG, "_dag_run_url", return_value="http://af/run"),
@@ -582,6 +582,22 @@ class TestChannelsAndVariables:
         dag = _make_dag(slack_channel="C-pinned")
 
         assert dag._slack.channel == "C-pinned"
+
+    def test_markers_go_through_the_callers_store(self):
+        store = MagicMock()
+        dag = _make_dag(thread_markers=store)
+        marker = ThreadMarker(DAG_ID, RUN_ID, "C1", "1.0")
+
+        assert dag._read_marker(DAG_ID, RUN_ID) is store.read.return_value
+        assert dag._write_marker(marker) is store.write.return_value
+        store.read.assert_called_once_with(DAG_ID, RUN_ID)
+        store.write.assert_called_once_with(marker)
+
+    def test_without_a_store_there_are_no_markers(self):
+        dag = _make_dag()
+
+        assert dag._read_marker(DAG_ID, RUN_ID) is None
+        assert dag._write_marker(ThreadMarker(DAG_ID, RUN_ID, "C1", "1.0")) is False
 
     def test_user_group_mention_from_variable(self, variables):
         assert si.user_group_mention_from_variable("slack_user_group_pipeline_watchers") == (

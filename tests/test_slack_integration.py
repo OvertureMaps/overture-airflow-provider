@@ -172,6 +172,14 @@ class TestNotifySlack:
         with patch.dict("sys.modules", {"airflow.providers.slack.hooks.slack": None}):
             assert dag.notify_slack(BLOCKS) is None
 
+    def test_blank_connection_skips_the_post(self, variables):
+        dag = _make_dag(slack_conn_id="")
+
+        with patch(f"{MODULE}._slack_hook") as factory:
+            assert dag.notify_slack(BLOCKS) is None
+
+        factory.assert_not_called()
+
     def test_explicit_channel_and_conn(self, hook):
         dag = _make_dag()
 

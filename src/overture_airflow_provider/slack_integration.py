@@ -209,6 +209,9 @@ class MonitoredDAG(DAG):
         if not channel:
             log.warning("No Slack channel configured; skipping Slack notify")
             return None
+        if not conn_id:
+            log.warning("No Slack connection configured; skipping Slack notify")
+            return None
 
         try:
             hook = _slack_hook(conn_id)
@@ -296,11 +299,17 @@ class MonitoredDAG(DAG):
         # succeeds, lands in the thread its first alert opened.
         marker = self._read_marker(dag_id, run_id) if dag_id and run_id else None
         channel = marker.channel if marker else self._slack.channel
-        thread_ts = self.notify_slack(
-            blocks,
-            reply_blocks,
-            channel=channel,
-            thread_ts=marker.thread_ts if marker else None,
+        # Resolved once: a Variable that reads None here must not be re-read
+        # inside notify_slack and post to a channel the triage conf never saw.
+        thread_ts = (
+            self.notify_slack(
+                blocks,
+                reply_blocks,
+                channel=channel,
+                thread_ts=marker.thread_ts if marker else None,
+            )
+            if channel
+            else None
         )
         log.info(
             "Dagfather notify event=%s dag_id=%s run_id=%s thread_ts=%s new_thread=%s",

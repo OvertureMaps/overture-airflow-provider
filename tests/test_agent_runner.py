@@ -236,7 +236,7 @@ class TestAgentEnvironment:
         env = agent_environment("bedrock_profile_x", PACKAGE, github_app=GITHUB_APP)
 
         assert env == {
-            "MODEL": "{{ var.value.get('bedrock_profile_x', '') }}",
+            "MODEL": "{{ var.value.get(\"bedrock_profile_x\", '') }}",
             "REPO_CONTEXT": "clone",
             "AGENT_MODULE": PACKAGE.module,
             "PYTHON_PACKAGES": PACKAGE.python_packages,
@@ -292,6 +292,21 @@ class TestRunnerAgentImage:
         )
 
         assert self._render(template, env="prod") == f"p.example/{REPOSITORY}:1.2.3"
+
+    def test_renders_under_airflows_strict_undefined_without_an_image_param(self):
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        template = runner_agent_image_template("1.2.3", REGISTRY, REPOSITORY)
+
+        assert env.from_string(template).render(params={}) == f"{REGISTRY}/{REPOSITORY}:1.2.3"
+
+    def test_variable_names_are_string_literals_not_template_code(self):
+        template = runner_agent_image_template(
+            "1.2.3", {"dev-a": "d.example"}, REPOSITORY, "my-env"
+        )
+        model = agent_environment("it's-a-var", PACKAGE, repo_context="none")["MODEL"]
+
+        assert self._render(template, **{"my-env": "dev-a"}) == f"d.example/{REPOSITORY}:1.2.3"
+        assert jinja2.Template(model).render(var={"value": {"it's-a-var": "m"}}) == "m"
 
     def test_override_wins_and_is_trimmed(self):
         custom = "123.dkr.ecr.us-west-2.amazonaws.com/other:sha-abc"

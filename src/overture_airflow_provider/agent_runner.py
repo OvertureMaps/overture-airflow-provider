@@ -212,7 +212,19 @@ class PackageAgentRunTaskOperator(AgentRunTaskOperator):
         # task, ``_start_task`` is skipped, so a CodeArtifact outage cannot
         # block reconnecting to it.
         self._inject_pip_index_url()
-        return super()._start_task()
+        result = super()._start_task()
+        if self.arn:
+            # arn:aws:ecs:<region>:<account>:task/<cluster>/<task-id>
+            region = self.arn.split(":")[3]
+            task_id = self.arn.rsplit("/", 1)[-1]
+            self.log.info(
+                "Job console: https://%s.console.aws.amazon.com/ecs/v2/clusters/%s/tasks/%s?region=%s",
+                region,
+                self.cluster,
+                task_id,
+                region,
+            )
+        return result
 
 
 def agent_image_param() -> Param:
@@ -258,7 +270,7 @@ def runner_agent_image_template(
     _validate_image_version(version)
     # ``trim``: a URI pasted into the trigger form often carries whitespace,
     # which ECS rejects ("Container.image contains invalid characters").
-    override = "((params.image or '') | trim)"
+    override = "((params.get('image') or '') | trim)"
 
     def image(host: str) -> str:
         return f"{host}/{repository}:{version}"
@@ -270,7 +282,8 @@ def runner_agent_image_template(
     if not registry_variable:
         raise ValueError("a registry mapping needs registry_variable")
     images = {key: image(host) for key, host in registry.items()}
-    return f"{{{{ {override} or {json.dumps(images)}[var.value.{registry_variable}] }}}}"
+    lookup = f"var.value.get({json.dumps(registry_variable)})"
+    return f"{{{{ {override} or {json.dumps(images)}[{lookup}] }}}}"
 
 
 def agent_environment(
@@ -288,7 +301,7 @@ def agent_environment(
     if repo_context not in ("clone", "none"):
         raise ValueError(f"unknown repo_context {repo_context!r}")
     environment = {
-        "MODEL": f"{{{{ var.value.get('{bedrock_profile_var}', '') }}}}",
+        "MODEL": f"{{{{ var.value.get({json.dumps(bedrock_profile_var)}, '') }}}}",
         "REPO_CONTEXT": repo_context,
         "AGENT_MODULE": package.module,
         "PYTHON_PACKAGES": package.python_packages,

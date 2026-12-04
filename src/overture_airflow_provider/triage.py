@@ -166,7 +166,8 @@ class ThreadMarkerStore:
 
 
 class AirflowApi:
-    """Minimal Airflow REST API (v2) client for the dag-processor and tasks.
+    """Minimal client for the Airflow 3 REST API, served under ``/api/v2``, for
+    the dag-processor and tasks.
 
     Paths are relative to ``/api/v2`` (e.g. ``/dags/x/dagRuns``). Use
     `AirflowApi.from_environment()`; it picks the MWAA transport when the

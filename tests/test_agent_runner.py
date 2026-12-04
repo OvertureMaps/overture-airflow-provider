@@ -22,6 +22,7 @@ from overture_airflow_provider.config import PackageRegistryConfig
 
 MODULE = "overture_airflow_provider.agent_runner"
 REGISTRY = "111.dkr.ecr.us-west-2.amazonaws.com"
+REPOSITORY = "my-runner-image"
 PACKAGE = AgentPackage(
     image_version="1.2.3",
     module="overture_agents.runner",
@@ -70,6 +71,7 @@ def _task_group(**overrides):
         "ecs_task_builder_factory": MagicMock(),
         "ecs_cluster": "cluster",
         "image_registry": REGISTRY,
+        "image_repository": REPOSITORY,
         "github_app": GITHUB_APP,
         **overrides,
     }
@@ -267,7 +269,7 @@ class TestImageVersion:
         with pytest.raises(ValueError, match="major.minor.patch"):
             AgentPackage(image_version=version, module="m", python_packages="p==1")
         with pytest.raises(ValueError, match="major.minor.patch"):
-            runner_agent_image_template(version, REGISTRY)
+            runner_agent_image_template(version, REGISTRY, REPOSITORY)
 
 
 class TestRunnerAgentImage:
@@ -278,35 +280,35 @@ class TestRunnerAgentImage:
     def _render(template: str, image=None, **variables) -> str:
         return jinja2.Template(template).render(params={"image": image}, var={"value": variables})
 
-    def test_default_is_the_pinned_runner_agent_version(self):
-        template = runner_agent_image_template("1.2.3", REGISTRY)
+    def test_default_is_the_pinned_version_in_the_callers_repository(self):
+        template = runner_agent_image_template("1.2.3", REGISTRY, REPOSITORY)
 
-        assert self._render(template) == f"{REGISTRY}/runner-agent:1.2.3"
-        assert self._render(template, image="") == f"{REGISTRY}/runner-agent:1.2.3"
+        assert self._render(template) == f"{REGISTRY}/{REPOSITORY}:1.2.3"
+        assert self._render(template, image="") == f"{REGISTRY}/{REPOSITORY}:1.2.3"
 
     def test_registry_mapping_is_selected_by_a_variable(self):
         template = runner_agent_image_template(
-            "1.2.3", {"dev": "d.example", "prod": "p.example"}, "env"
+            "1.2.3", {"dev": "d.example", "prod": "p.example"}, REPOSITORY, "env"
         )
 
-        assert self._render(template, env="prod") == "p.example/runner-agent:1.2.3"
+        assert self._render(template, env="prod") == f"p.example/{REPOSITORY}:1.2.3"
 
     def test_override_wins_and_is_trimmed(self):
-        custom = "123.dkr.ecr.us-west-2.amazonaws.com/runner-agent:sha-abc"
-        template = runner_agent_image_template("1.2.3", REGISTRY)
+        custom = "123.dkr.ecr.us-west-2.amazonaws.com/other:sha-abc"
+        template = runner_agent_image_template("1.2.3", REGISTRY, REPOSITORY)
 
         assert self._render(template, image=f"  {custom}\n") == custom
 
     def test_whitespace_only_override_uses_default(self):
-        template = runner_agent_image_template("1.2.3", REGISTRY)
+        template = runner_agent_image_template("1.2.3", REGISTRY, REPOSITORY)
 
-        assert self._render(template, image="   ").endswith("runner-agent:1.2.3")
+        assert self._render(template, image="   ").endswith(f"{REPOSITORY}:1.2.3")
 
     def test_mapping_and_variable_go_together(self):
         with pytest.raises(ValueError, match="needs registry_variable"):
-            runner_agent_image_template("1.2.3", {"dev": "d"})
+            runner_agent_image_template("1.2.3", {"dev": "d"}, REPOSITORY)
         with pytest.raises(ValueError, match="needs a registry mapping"):
-            runner_agent_image_template("1.2.3", REGISTRY, "env")
+            runner_agent_image_template("1.2.3", REGISTRY, REPOSITORY, "env")
 
     def test_param_default_is_empty_and_optional(self):
         assert agent_image_param().value is None
@@ -318,7 +320,7 @@ class TestTaskGroup:
     def test_runs_runner_agent_with_the_callers_deployment(self):
         kwargs = _task_group()
 
-        assert "runner-agent:1.2.3" in kwargs["image_uri"]
+        assert f"{REPOSITORY}:1.2.3" in kwargs["image_uri"]
         assert kwargs["ecs_cluster"] == "cluster"
         assert kwargs["network_config"] == {"awsvpcConfiguration": {}}
         assert kwargs["log_group"] == "/ecs/agent"

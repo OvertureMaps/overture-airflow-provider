@@ -35,7 +35,6 @@ from airflow.sdk import Param
 from overture_airflow_provider._airflow_compat import AirflowException
 from overture_airflow_provider.config import PackageRegistryConfig
 
-RUNNER_AGENT_IMAGE_REPO = "runner-agent"
 _SEMVER = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", re.ASCII)
 
 # How the container obtains its repo checkout. ``clone``: fresh shallow clone
@@ -237,16 +236,18 @@ def agent_image_param() -> Param:
 def runner_agent_image_template(
     version: str,
     registry: str | Mapping[str, str],
+    repository: str,
     registry_variable: str | None = None,
 ) -> str:
     """Jinja for a ``runner-agent`` image: the ``image`` param, or the exact
-    ``version`` in the ``runner-agent`` ECR repository.
+    ``version`` in the caller's ECR repository.
 
     Args:
         version: Exact ``major.minor.patch`` image version.
         registry: ECR registry host (``<account>.dkr.ecr.<region>.amazonaws.com``),
             or a mapping from the value of ``registry_variable`` to the
             registry of that environment.
+        repository: ECR repository holding the ``runner-agent`` image.
         registry_variable: Airflow Variable whose value selects the entry of
             ``registry``. Required with a mapping, rejected without one.
 
@@ -260,7 +261,7 @@ def runner_agent_image_template(
     override = "((params.image or '') | trim)"
 
     def image(host: str) -> str:
-        return f"{host}/{RUNNER_AGENT_IMAGE_REPO}:{version}"
+        return f"{host}/{repository}:{version}"
 
     if isinstance(registry, str):
         if registry_variable:
@@ -317,6 +318,7 @@ def agent_runner_task_group(
     ecs_task_builder_factory: Callable[..., Any],
     ecs_cluster: str,
     image_registry: str | Mapping[str, str],
+    image_repository: str,
     image_registry_variable: str | None = None,
     image_uri: str | None = None,
     repo_context: RepoContext = "clone",
@@ -350,6 +352,7 @@ def agent_runner_task_group(
         ecs_cluster: ECS cluster name.
         image_registry: ECR registry host, or a mapping selected by
             ``image_registry_variable``. See `runner_agent_image_template`.
+        image_repository: ECR repository holding the ``runner-agent`` image.
         image_registry_variable: Airflow Variable selecting the registry.
         image_uri: Container image; defaults to the ``image`` DAG param from
             `agent_image_param()`, or when that is empty the ``runner-agent``
@@ -385,7 +388,7 @@ def agent_runner_task_group(
         family=agent,
         image_uri=image_uri
         or runner_agent_image_template(
-            package.image_version, image_registry, image_registry_variable
+            package.image_version, image_registry, image_repository, image_registry_variable
         ),
         task_role_arn=task_role_arn,
         network_config=network_config,

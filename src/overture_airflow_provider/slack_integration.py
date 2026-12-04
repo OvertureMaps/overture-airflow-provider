@@ -124,6 +124,8 @@ class MonitoredDAG(DAG):
         slack_channel_variable: Airflow Variable holding the alert channel ID.
         slack_channel: pin the alert channel instead of reading the Variable.
         thread_markers: `ThreadMarkerStore` holding one thread marker per DAG run.
+        environment_variable: Airflow Variable holding the environment name
+            shown in alerts; "Unknown" without it.
         alert_on_failure / alert_on_success / alert_on_sla_miss: which events post.
         slack_blocks: custom (event, context) -> (blocks, reply_blocks) builder.
         triage_on_failure: trigger the triage DAG on failure (default True).
@@ -142,6 +144,7 @@ class MonitoredDAG(DAG):
             channel_override=kwargs.pop("slack_channel", None),
         )
 
+        self.environment_variable: str | None = kwargs.pop("environment_variable", None)
         self.thread_markers: ThreadMarkerStore | None = kwargs.pop("thread_markers", None)
         self.triage_on_failure = kwargs.pop("triage_on_failure", True)
         self.triage_dag_id = kwargs.pop("triage_dag_id", None)
@@ -618,14 +621,10 @@ class MonitoredDAG(DAG):
         m, s = divmod(rem, 60)
         return f"{h}h {m}m" if h else f"{m}m {s}s"
 
-    @staticmethod
-    def _get_environment() -> str:
-        for var, prefix in [
-            ("managed_environment", "Managed"),
-            ("airflow_env", "Legacy"),
-        ]:
-            if value := _variable(var):
-                return f"{prefix} {value}"
+    def _get_environment(self) -> str:
+        """The environment name from ``environment_variable``, or "Unknown"."""
+        if self.environment_variable and (value := _variable(self.environment_variable)):
+            return value
         return "Unknown"
 
     def _get_timing(

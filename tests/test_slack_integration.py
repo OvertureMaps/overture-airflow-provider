@@ -627,12 +627,17 @@ class TestChannelsAndVariables:
         with patch("airflow.sdk.Variable.get", side_effect=RuntimeError("no db")):
             assert si._variable("v") is None
 
-    def test_environment_label(self):
-        values = {"managed_environment": "dev"}
-        with patch(f"{MODULE}._variable", side_effect=values.get):
-            assert MonitoredDAG._get_environment() == "Managed dev"
+    def test_environment_label_comes_from_the_named_variable(self):
+        dag = _make_dag(environment_variable="my_env_var")
+        with patch(f"{MODULE}._variable", side_effect={"my_env_var": "dev"}.get):
+            assert dag._get_environment() == "dev"
         with patch(f"{MODULE}._variable", return_value=None):
-            assert MonitoredDAG._get_environment() == "Unknown"
+            assert dag._get_environment() == "Unknown"
+
+    def test_environment_label_is_unknown_without_a_variable(self):
+        with patch(f"{MODULE}._variable") as variable:
+            assert _make_dag()._get_environment() == "Unknown"
+        variable.assert_not_called()
 
 
 class TestHelpers:

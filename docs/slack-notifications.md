@@ -29,6 +29,7 @@ The provider ships no connection ids, Variable names, channels, user groups or D
 | `slack_channel` | Pins one DAG to a channel instead of reading the Variable |
 | `triage_dag_id` | DAG triggered on failure; without one, failures are not triaged |
 | `thread_markers` | `ThreadMarkerStore(bucket_variable, prefix)`: where the per-run thread markers live in S3; without one, each alert opens its own thread |
+| `environment_variable` | Airflow Variable holding the environment name shown in alerts; "Unknown" without it |
 | `user_group_tags` | DAG tag to the Variable holding the Slack user group ID mentioned on failures and SLA misses; empty by default |
 | `saying` | `(dag_id, run_id) -> str`, a line of flavor text for the failure alert; omitted by default |
 

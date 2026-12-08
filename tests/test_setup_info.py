@@ -3,6 +3,8 @@
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from overture_airflow_provider.setup_info import SERIALIZABLE_KEYS, rehydrate, to_xcom
 from overture_airflow_provider.spark import SparkFamily, SparkImpl
 
@@ -67,6 +69,25 @@ def test_rehydrate_reconstructs_enums():
     with patch("overture_core.cloud.aws.codeartifact.CodeArtifactPyPiClient"):
         result = rehydrate(serialized)
     assert result["spark_impl"] == SparkImpl.GLUE_v5
+    assert result["spark_family"] == SparkFamily.GLUE
+
+
+def test_rehydrate_preserves_legacy_glue_impl():
+    serialized = {
+        "spark_impl_name": "GLUE_v4",
+        "spark_family_name": "GLUE",
+        "codeartifact_domain_owner": "123",
+        "codeartifact_domain": "dom",
+        "codeartifact_repository": "repo",
+        "codeartifact_region": "us-east-1",
+    }
+    with (
+        patch("overture_core.cloud.aws.codeartifact.CodeArtifactPyPiClient"),
+        pytest.deprecated_call(match="GLUE_v4 is deprecated"),
+    ):
+        result = rehydrate(serialized)
+
+    assert result["spark_impl"] is SparkImpl.GLUE_v4
     assert result["spark_family"] == SparkFamily.GLUE
 
 

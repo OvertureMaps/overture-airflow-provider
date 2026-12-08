@@ -72,9 +72,17 @@ class TestVersionDerivation:
         assert result["sedona_version"] == "1.7.0"
 
     def test_glue_v4_versions(self):
-        result = _run(spark_impl_name="GLUE_v4", sedona_version="1.6.1")
+        with pytest.deprecated_call(match="GLUE_v4 is deprecated"):
+            result = _run(spark_impl_name="GLUE_v4", sedona_version="1.6.1")
         assert result["spark_version"] == "3.3.0"
         assert result["python_version"] == "3.10"
+
+    def test_glue_v6_versions(self):
+        result = _run(spark_impl_name="GLUE_v6", sedona_version="1.9.1")
+        assert result["spark_version"] == "4.1.1"
+        assert result["scala_version"] == "2.13"
+        assert result["python_version"] == "3.13"
+        assert result["spark_version_for_sedona"] == "4.1"
 
     def test_spark_version_for_sedona_derived(self):
         result = _run(spark_impl_name="GLUE_v5", sedona_version="1.7.0")

@@ -136,7 +136,7 @@ Installing the package also registers an Airflow UI plugin for browsing Overture
 
 ## Reference
 
-Supported versions, the Spark platform matrix (`GLUE_v4`/`GLUE_v5`, `DATABRICKS_v14`/`DATABRICKS_v15`, `WHEROBOTS_v1_5_0`) and tested Apache Sedona pairings are in [`docs/reference.md`](docs/reference.md).
+Supported versions, the Spark platform matrix (`GLUE_v5`/`GLUE_v6`, `DATABRICKS_v14`/`DATABRICKS_v15`, `WHEROBOTS_v1_5_0`) and tested Apache Sedona pairings are in [`docs/reference.md`](docs/reference.md).
 
 ## Development
 

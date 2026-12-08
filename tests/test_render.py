@@ -93,6 +93,25 @@ def test_render_glue_emits_create_job_and_script_args():
     assert json.loads(payload["script_args"]["--params"])["date"] == "2024-01-01"
 
 
+def test_render_glue_v6_uses_spark4_runtime():
+    result = render_spark_job(
+        spark_impl_name="GLUE_v6",
+        sedona_version="1.9.1",
+        **_COMMON_KWARGS,
+    )
+
+    payload = result.submit_payload
+    assert payload["create_job_kwargs"]["GlueVersion"] == "6.0"
+    assert result.setup_info["spark_version"] == "4.1.1"
+    assert result.setup_info["scala_version"] == "2.13"
+    assert result.setup_info["python_version"] == "3.13"
+
+
+def test_render_glue_v6_rejects_incompatible_default_sedona():
+    with pytest.raises(RuntimeError, match="Use Sedona 1.9.1 or newer"):
+        render_spark_job(spark_impl_name="GLUE_v6", **_COMMON_KWARGS)
+
+
 def test_render_glue_verbose_defaults_true():
     result = render_spark_job(spark_impl_name="GLUE_v5", **_COMMON_KWARGS)
     assert result.operator_kwargs["verbose"] is True

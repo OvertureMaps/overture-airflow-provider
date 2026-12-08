@@ -31,11 +31,6 @@ Sedona JARs are resolved from Maven Central at runtime. Tested pairings and the 
 
 | Sedona | geotools-wrapper | Min Spark |
 | ------ | ---------------- | --------- |
-| 1.5.3  | 28.2             | 3.3       |
-| 1.6.1  | 28.2             | 3.3       |
-| 1.7.0  | 28.5             | 3.3       |
-| 1.7.1  | 28.5             | 3.3       |
-| 1.7.2  | 28.5             | 3.3       |
 | 1.8.1  | 33.1             | 3.4       |
 | 1.9.0  | 33.5             | 3.4       |
 | 1.9.1  | 33.5             | 3.4       |

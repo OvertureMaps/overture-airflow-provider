@@ -10,6 +10,16 @@ class TestSparkImplFromStr:
         for name in SparkImpl.__members__:
             assert SparkImpl.from_str(name).name == name
 
+    def test_glue_v4_is_legacy_override(self):
+        assert "GLUE_v4" not in SparkImpl.__members__
+        assert "GLUE_v4" not in [impl.name for impl in SparkImpl]
+
+        with pytest.deprecated_call(match="GLUE_v4 is deprecated"):
+            impl = SparkImpl.from_str("GLUE_v4")
+
+        assert impl is SparkImpl.GLUE_v4
+        assert impl.get_native_version() == "4.0"
+
     def test_unknown_raises(self):
         with pytest.raises(ValueError, match="not a valid SparkImpl"):
             SparkImpl.from_str("GLUE_v99")
@@ -23,8 +33,8 @@ class TestSparkImplMetadata:
     def test_glue_v5_family(self):
         assert SparkImpl.GLUE_v5.get_family() == SparkFamily.GLUE
 
-    def test_glue_v4_family(self):
-        assert SparkImpl.GLUE_v4.get_family() == SparkFamily.GLUE
+    def test_glue_v6_family(self):
+        assert SparkImpl.GLUE_v6.get_family() == SparkFamily.GLUE
 
     def test_databricks_v15_family(self):
         assert SparkImpl.DATABRICKS_v15.get_family() == SparkFamily.DATABRICKS
@@ -37,6 +47,7 @@ class TestSparkImplMetadata:
         [
             (SparkImpl.GLUE_v4, "3.3.0"),
             (SparkImpl.GLUE_v5, "3.5.2"),
+            (SparkImpl.GLUE_v6, "4.1.1"),
             (SparkImpl.DATABRICKS_v14, "3.5.0"),
             (SparkImpl.DATABRICKS_v15, "3.5.0"),
             (SparkImpl.WHEROBOTS_v1_5_0, "3.5.0"),
@@ -50,6 +61,7 @@ class TestSparkImplMetadata:
         [
             (SparkImpl.GLUE_v4, "3.10"),
             (SparkImpl.GLUE_v5, "3.11"),
+            (SparkImpl.GLUE_v6, "3.13"),
             (SparkImpl.DATABRICKS_v15, "3.11.0"),
             (SparkImpl.WHEROBOTS_v1_5_0, "3.11"),
         ],
@@ -57,11 +69,18 @@ class TestSparkImplMetadata:
     def test_python_version(self, impl, expected_python):
         assert impl.get_python_version() == expected_python
 
-    def test_all_impls_have_scala_2_12(self):
-        for impl in SparkImpl:
-            assert impl.get_scala_version() == "2.12", (
-                f"{impl.name} has unexpected scala version {impl.get_scala_version()}"
-            )
+    def test_supported_impl_scala_versions(self):
+        expected = {
+            SparkImpl.GLUE_v6: "2.13",
+            SparkImpl.DATABRICKS_v14: "2.12",
+            SparkImpl.DATABRICKS_v15: "2.12",
+            SparkImpl.GLUE_v5: "2.12",
+            SparkImpl.SYNAPSE_v3_3_1: "2.12",
+            SparkImpl.SYNAPSE_v3_4_1: "2.12",
+            SparkImpl.WHEROBOTS_v1_5_0: "2.12",
+        }
+
+        assert {impl: impl.get_scala_version() for impl in SparkImpl} == expected
 
 
 class TestSparkSedonaVersionForSedona:
@@ -80,6 +99,7 @@ class TestSparkSedonaVersionForSedona:
             ("3.5.2", "1.8.1", "3.5"),
             ("3.5.2", "1.9.0", "3.5"),
             ("3.5.2", "1.9.1", "3.5"),
+            ("4.1.1", "1.9.1", "4.1"),
         ],
     )
     def test_spark_version_for_sedona(self, spark_v, sedona_v, expected):
@@ -91,8 +111,8 @@ class TestSparkSedonaVersionForSedona:
         with pytest.raises(RuntimeError, match="dropped Spark 3.3 support"):
             SparkSedona.getSparkVersionForSedona("3.3.0", sedona_v)
 
-    def test_non_spark3_raises(self):
-        with pytest.raises(RuntimeError, match="only supporting spark 3"):
+    def test_unsupported_spark_major_raises(self):
+        with pytest.raises(RuntimeError, match="Spark 3 and 4 are supported"):
             SparkSedona.getSparkVersionForSedona("2.4.0", "1.7.0")
 
 
@@ -138,3 +158,7 @@ class TestSparkSedonaJarPackages:
         pkgs = SparkSedona.getSedonaJarPackages("1.6.1", "3.3.0", "2.12")
         sedona_pkg = next(p for p in pkgs if "sedona" in p)
         assert "3.0_2.12" in sedona_pkg
+
+    def test_spark4_uses_matching_scala_coordinate(self):
+        pkgs = SparkSedona.getSedonaJarPackages("1.9.1", "4.1.1", "2.13")
+        assert "sedona-spark-shaded-4.1_2.13:1.9.1" in pkgs[0]

@@ -3,6 +3,7 @@
 Pure-Python, zero Airflow / AWS dependencies. Safe to import from anywhere.
 """
 
+import warnings
 from collections import namedtuple
 from enum import Enum, IntEnum, auto
 
@@ -20,9 +21,8 @@ class SparkFamily(IntEnum):
 
 
 class SparkImpl(Enum):
-    # We do not support Spark < 3.3 — too many ecosystem issues.
-    GLUE_v4 = SparkPlatform(SparkFamily.GLUE, "4.0", "3.3.0", "2.12", "3.10")
     GLUE_v5 = SparkPlatform(SparkFamily.GLUE, "5.0", "3.5.2", "2.12", "3.11")
+    GLUE_v6 = SparkPlatform(SparkFamily.GLUE, "6.0", "4.1.1", "2.13", "3.13")
     DATABRICKS_v14 = SparkPlatform(
         SparkFamily.DATABRICKS, "14.3.x-scala2.12", "3.5.0", "2.12", "3.10.12"
     )
@@ -37,6 +37,17 @@ class SparkImpl(Enum):
     def from_str(cls, name: str) -> "SparkImpl":
         if name in cls.__members__:
             return cls[name]
+        if name in _LEGACY_SPARK_IMPLS:
+            supported_glue_names = ", ".join(
+                impl.name for impl in cls if impl.get_family() == SparkFamily.GLUE
+            )
+            warnings.warn(
+                f"{name} is deprecated and will remain available as a compatibility override; "
+                f"use one of these enum members for new jobs: {supported_glue_names}",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            return _LEGACY_SPARK_IMPLS[name]
         raise ValueError(f"{name} is not a valid SparkImpl")
 
     def __str__(self) -> str:
@@ -63,6 +74,21 @@ class SparkImpl(Enum):
         return self.value.python_version
 
 
+def _legacy_spark_impl(name: str, platform: SparkPlatform) -> SparkImpl:
+    impl = object.__new__(SparkImpl)
+    impl._name_ = name
+    impl._value_ = platform
+    return impl
+
+
+_LEGACY_SPARK_IMPLS = {
+    "GLUE_v4": _legacy_spark_impl(
+        "GLUE_v4", SparkPlatform(SparkFamily.GLUE, "4.0", "3.3.0", "2.12", "3.10")
+    )
+}
+SparkImpl.GLUE_v4 = _LEGACY_SPARK_IMPLS["GLUE_v4"]
+
+
 class SparkSedona:
     """Sedona-specific version + Maven coordinate derivations."""
 
@@ -71,13 +97,18 @@ class SparkSedona:
         # https://sedona.apache.org/latest-snapshot/setup/install-python/#prepare-sedona-spark-jar
         spark_major, spark_minor = py_spark_version.split(".")[:2]
         sedona_major, sedona_minor = sedona_version.split(".")[:2]
-        if int(sedona_major) == 1 and int(sedona_minor) >= 8 and int(spark_minor) <= 3:
+        if (
+            spark_major == "3"
+            and int(sedona_major) == 1
+            and int(sedona_minor) >= 8
+            and int(spark_minor) <= 3
+        ):
             raise RuntimeError(
                 f"Sedona {sedona_version} dropped Spark 3.3 support. "
                 "Use GLUE_v5 or another Spark 3.4+ implementation."
             )
-        if spark_major != "3":
-            raise RuntimeError("I'm only supporting spark 3")
+        if spark_major not in {"3", "4"}:
+            raise RuntimeError("Only Spark 3 and 4 are supported")
         if int(spark_minor) <= 3 and int(sedona_major) == 1 and int(sedona_minor) <= 6:
             return f"{spark_major}.0"
         return f"{spark_major}.{spark_minor}"

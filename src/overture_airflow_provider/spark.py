@@ -87,6 +87,8 @@ _LEGACY_SPARK_IMPLS = {
     )
 }
 SparkImpl.GLUE_v4 = _LEGACY_SPARK_IMPLS["GLUE_v4"]
+for _legacy_impl in _LEGACY_SPARK_IMPLS.values():
+    SparkImpl._value2member_map_[_legacy_impl.value] = _legacy_impl
 
 
 class SparkSedona:
@@ -97,6 +99,9 @@ class SparkSedona:
         # https://sedona.apache.org/latest-snapshot/setup/install-python/#prepare-sedona-spark-jar
         spark_major, spark_minor = py_spark_version.split(".")[:2]
         sedona_major, sedona_minor = sedona_version.split(".")[:2]
+        if spark_major not in {"3", "4"}:
+            raise RuntimeError("Only Spark 3 and 4 are supported")
+        sedona_version_tuple = tuple(int(part) for part in sedona_version.split("."))
         if (
             spark_major == "3"
             and int(sedona_major) == 1
@@ -105,10 +110,12 @@ class SparkSedona:
         ):
             raise RuntimeError(
                 f"Sedona {sedona_version} dropped Spark 3.3 support. "
-                "Use GLUE_v5 or another Spark 3.4+ implementation."
+                "Use a Spark 3.4+ implementation."
             )
-        if spark_major not in {"3", "4"}:
-            raise RuntimeError("Only Spark 3 and 4 are supported")
+        if spark_major == "4" and sedona_version_tuple < (1, 9, 1):
+            raise RuntimeError(
+                f"Sedona {sedona_version} does not support Spark 4. Use Sedona 1.9.1 or newer."
+            )
         if int(spark_minor) <= 3 and int(sedona_major) == 1 and int(sedona_minor) <= 6:
             return f"{spark_major}.0"
         return f"{spark_major}.{spark_minor}"

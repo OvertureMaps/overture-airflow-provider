@@ -107,6 +107,11 @@ def test_render_glue_v6_uses_spark4_runtime():
     assert result.setup_info["python_version"] == "3.13"
 
 
+def test_render_glue_v6_rejects_incompatible_default_sedona():
+    with pytest.raises(RuntimeError, match="Use Sedona 1.9.1 or newer"):
+        render_spark_job(spark_impl_name="GLUE_v6", **_COMMON_KWARGS)
+
+
 def test_render_glue_verbose_defaults_true():
     result = render_spark_job(spark_impl_name="GLUE_v5", **_COMMON_KWARGS)
     assert result.operator_kwargs["verbose"] is True

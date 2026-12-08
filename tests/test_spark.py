@@ -1,5 +1,7 @@
 """Tests for SparkImpl, SparkFamily, and SparkSedona."""
 
+import pickle
+
 import pytest
 
 from overture_airflow_provider.spark import SparkFamily, SparkImpl, SparkSedona
@@ -19,6 +21,12 @@ class TestSparkImplFromStr:
 
         assert impl is SparkImpl.GLUE_v4
         assert impl.get_native_version() == "4.0"
+
+    def test_glue_v4_round_trips_through_pickle(self):
+        restored = pickle.loads(pickle.dumps(SparkImpl.GLUE_v4))
+
+        assert restored is SparkImpl.GLUE_v4
+        assert "GLUE_v4" not in SparkImpl.__members__
 
     def test_unknown_raises(self):
         with pytest.raises(ValueError, match="not a valid SparkImpl"):
@@ -114,6 +122,11 @@ class TestSparkSedonaVersionForSedona:
     def test_unsupported_spark_major_raises(self):
         with pytest.raises(RuntimeError, match="Spark 3 and 4 are supported"):
             SparkSedona.getSparkVersionForSedona("2.4.0", "1.7.0")
+
+    @pytest.mark.parametrize("sedona_v", ["1.7.0", "1.8.1", "1.9.0"])
+    def test_spark_4_requires_sedona_1_9_1(self, sedona_v):
+        with pytest.raises(RuntimeError, match="Use Sedona 1.9.1 or newer"):
+            SparkSedona.getSparkVersionForSedona("4.1.1", sedona_v)
 
 
 class TestSparkSedonaGeotoolsVersion:

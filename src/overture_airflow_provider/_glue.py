@@ -19,6 +19,7 @@ from overture_airflow_provider.cluster_sizing import AwsGlueClusterSize
 from overture_airflow_provider.config import GlueConfig
 from overture_airflow_provider.spark import SparkSedona
 from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
+from overture_airflow_provider.spark_platform_handlers import _merge_spark_archives
 
 _log = logging.getLogger(__name__)
 
@@ -153,15 +154,7 @@ def download_jars_glue(
         force_pip_packages=setup_info.get("force_pip_packages", []),
     )
 
-    codeartifact_maven_repo = helper.get_codeartifact_maven_repo(
-        domain=setup_info.get("codeartifact_maven_domain") or setup_info["codeartifact_domain"],
-        domain_owner=(
-            setup_info.get("codeartifact_maven_domain_owner")
-            or setup_info["codeartifact_domain_owner"]
-        ),
-        region=setup_info["codeartifact_region"],
-        repository_path=setup_info["codeartifact_maven_repository_path"],
-    )
+    codeartifact_maven_repo = helper.maven_repo_from_setup_info(setup_info)
 
     if not codeartifact_maven_repo:
         raise AirflowException(
@@ -186,24 +179,15 @@ def download_jars_glue(
         ),
     ]
 
-    pre_provisioned_s3_paths: list[str] = []
-    jar_urls_to_download: list[str] = []
-
-    for spark_jar_path in spark_jar_paths:
-        if not spark_jar_path or spark_jar_path.strip() == "":
-            continue
-        if spark_jar_path.startswith("s3://"):
-            pre_provisioned_s3_paths.append(spark_jar_path)
-        elif spark_jar_path.startswith("https://"):
-            jar_urls_to_download.append(spark_jar_path)
-        else:
-            s3_jar_path = f"s3://{setup_info['s3_assets_bucket']}/scala_jars/{spark_jar_path}"
-            pre_provisioned_s3_paths.append(s3_jar_path)
-
+    pre_provisioned_s3_paths, jar_urls_to_download = helper.split_jar_paths(spark_jar_paths)
     all_jar_urls = sedona_jars_http + jar_urls_to_download
     jars_s3 = helper.download_and_cache_jars(
         jar_urls=all_jar_urls,
         pre_provisioned_jars=pre_provisioned_s3_paths,
+        codeartifact_maven_repo=codeartifact_maven_repo,
+    )
+    archives_s3 = helper.download_and_cache_archives(
+        setup_info.get("spark_archive_paths", []), codeartifact_maven_repo
     )
 
     sedona_packages = ",".join(
@@ -218,6 +202,7 @@ def download_jars_glue(
 
     return {
         "jars_s3": jars_s3,
+        "archives_s3": archives_s3,
         "sedona_packages": sedona_packages,
         "sedona_module": sedona_module,
     }
@@ -284,10 +269,10 @@ def build_glue_operator_kwargs(
     if additional_modules:
         glue_job_default_args["--additional-python-modules"] = ", ".join(additional_modules)
 
-    spark_conf_dict = {
-        "spark.jars.packages": jar_info["sedona_packages"],
-        **extra_spark_conf,
-    }
+    spark_conf_dict = _merge_spark_archives(
+        {"spark.jars.packages": jar_info["sedona_packages"], **extra_spark_conf},
+        jar_info.get("archives_s3"),
+    )
 
     if module_name:
         # Inject Iceberg / Spark conf into DefaultArguments as Glue's native --conf so the

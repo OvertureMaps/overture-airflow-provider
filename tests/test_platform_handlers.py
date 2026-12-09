@@ -330,13 +330,16 @@ class TestGlueDownloadJarsMavenDomain:
 
     def _run(self, setup_info):
         from overture_airflow_provider._glue import download_jars_glue
+        from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
 
-        with patch("overture_airflow_provider._glue.SparkAgnosticHelper") as helper_cls:
-            helper = helper_cls.return_value
-            helper.get_codeartifact_maven_repo.return_value = ""
-            with pytest.raises(AirflowException, match="Maven repo URL is empty"):
-                download_jars_glue(setup_info, spark_jar_paths=[])
-        return helper.get_codeartifact_maven_repo.call_args.kwargs
+        with (
+            patch.object(
+                SparkAgnosticHelper, "get_codeartifact_maven_repo", return_value=""
+            ) as get_repo,
+            pytest.raises(AirflowException, match="Maven repo URL is empty"),
+        ):
+            download_jars_glue(setup_info, spark_jar_paths=[])
+        return get_repo.call_args.kwargs
 
     def test_uses_maven_domain_when_set(self):
         info = _glue_setup_info()
@@ -2601,3 +2604,17 @@ class TestDatabricksWorkspaceAssetStaging:
             max_timeout_hours="1",
         )
         assert built["notebook_task"]["notebook_path"] == f"{self._SCRIPTS}/job_runner_databricks"
+
+
+@pytest.mark.parametrize(
+    "spark_impl_name, raises",
+    [("DATABRICKS_v15", True), ("GLUE_v5", False), ("{{ params.SparkImpl }}", False)],
+)
+def test_check_archive_support(spark_impl_name, raises):
+    from overture_airflow_provider.spark_platform_handlers import check_archive_support
+
+    if raises:
+        with pytest.raises(ValueError, match="not supported on Databricks"):
+            check_archive_support(spark_impl_name, "s3://b/lp.tar.gz")
+    else:
+        check_archive_support(spark_impl_name, "s3://b/lp.tar.gz")

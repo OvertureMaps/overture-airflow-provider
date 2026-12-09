@@ -12,8 +12,27 @@ import zipfile
 from urllib.parse import urlparse
 
 import boto3
-from overture_core.cloud.aws.object import upload_directory
-from overture_core.pypi import HttpDownloader, PyPiDownloader
+import requests
+from overture_core.cloud.aws.object import object_exists, upload_directory
+from overture_core.pypi import PyPiDownloader, mask_url_credentials
+
+
+def split_csv(value: str) -> list[str]:
+    """Split a comma-separated string, dropping blanks."""
+    return [part.strip() for part in (value or "").split(",") if part.strip()]
+
+
+def _split_auth(url: str, codeartifact_maven_repo: str = "") -> tuple[str, tuple[str, str] | None]:
+    """Move credentials out of ``url`` and into a ``requests`` auth tuple.
+
+    URLs without credentials borrow the Maven repo's when they share its host.
+    """
+    parts = urlparse(url)
+    source = parts if parts.password else urlparse(codeartifact_maven_repo)
+    if not source.password or source.hostname != parts.hostname:
+        return url, None
+    clean = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+    return clean, (source.username, source.password)
 
 
 class SparkAgnosticHelper:
@@ -202,19 +221,15 @@ class SparkAgnosticHelper:
             cached_s3_key = f"{s3_pypi_cache_prefix}/{file}"
             cached_s3_path = f"s3://{self.s3_bucket}/{cached_s3_key}"
 
-            try:
-                self.s3_client.head_object(Bucket=self.s3_bucket, Key=cached_s3_key)
+            if object_exists(self.s3_bucket, cached_s3_key, client=self.s3_client):
                 print(f"Found cached Python wheel in S3: {cached_s3_path}")
                 cached_wheels.append(cached_s3_path)
                 # Keep the job runner wheel locally for script extraction.
                 if not (job_runner_wheel_prefix and file.startswith(job_runner_wheel_prefix)):
                     os.remove(wheel_path)
-            except self.s3_client.exceptions.ClientError as exc:
-                if exc.response["Error"]["Code"] == "404":
-                    print(f"Python wheel not in cache, will upload: {file}")
-                    wheels_to_upload.append(file)
-                else:
-                    raise
+            else:
+                print(f"Python wheel not in cache, will upload: {file}")
+                wheels_to_upload.append(file)
 
         uploaded_wheels: list[str] = []
         for wheel_file in wheels_to_upload:
@@ -268,89 +283,101 @@ class SparkAgnosticHelper:
 
         return script_locations
 
+    def split_jar_paths(self, spark_jar_paths: list[str]) -> tuple[list[str], list[str]]:
+        """Split JAR paths into S3 URIs and HTTPS URLs.
+
+        Bare names resolve to ``s3://<bucket>/scala_jars/<name>``.
+        """
+        s3_paths: list[str] = []
+        urls: list[str] = []
+        for path in spark_jar_paths:
+            path = path.strip()
+            if path.startswith("https://"):
+                urls.append(path)
+            elif path.startswith("s3://"):
+                s3_paths.append(path)
+            elif path:
+                s3_paths.append(f"s3://{self.s3_bucket}/scala_jars/{path}")
+        return s3_paths, urls
+
     def download_and_cache_jars(
         self,
         jar_urls: list[str],
         pre_provisioned_jars: list[str] | None = None,
+        codeartifact_maven_repo: str = "",
     ) -> str:
-        """Download JARs and cache registry-sourced JARs in shared S3 cache.
+        """Stream JARs to S3 and return their S3 paths, comma-separated.
 
-        Args:
-            jar_urls: JAR URLs to download (HTTP/HTTPS).
-            pre_provisioned_jars: Pre-existing ``s3://`` JAR paths.
-
-        Returns:
-            Comma-separated string of resulting S3 JAR paths.
+        CodeArtifact JARs are cached by file name and reused across runs.
+        Other JARs go under this run's prefix. ``codeartifact_maven_repo`` is
+        the URL from ``get_codeartifact_maven_repo``; its credentials are used
+        for JARs on the same host.
         """
-        if pre_provisioned_jars is None:
-            pre_provisioned_jars = []
-
-        s3_jar_cache_prefix = "scala_jars/codeartifact_cache"
-
-        jars_to_download: list[str] = []
-        cached_jars: list[str] = []
-
+        jars: list[str] = []
         for jar_url in jar_urls:
-            if not jar_url or jar_url.strip() == "":
+            if not jar_url.strip():
                 continue
-
-            jar_filename = os.path.basename(urlparse(jar_url).path)
-
+            filename = os.path.basename(urlparse(jar_url).path)
             if "codeartifact" in jar_url:
-                cached_s3_key = f"{s3_jar_cache_prefix}/{jar_filename}"
-                cached_s3_path = f"s3://{self.s3_bucket}/{cached_s3_key}"
-
-                try:
-                    self.s3_client.head_object(Bucket=self.s3_bucket, Key=cached_s3_key)
-                    print(f"Found cached JAR in S3: {cached_s3_path}")
-                    cached_jars.append(cached_s3_path)
-                except self.s3_client.exceptions.ClientError as exc:
-                    if exc.response["Error"]["Code"] == "404":
-                        print(f"JAR not in cache, will download: {jar_filename}")
-                        jars_to_download.append(jar_url)
-                    else:
-                        raise
-            else:
-                # Non-registry URLs always download.
-                jars_to_download.append(jar_url)
-
-        tmp_folder_jar = tempfile.mkdtemp()
-        uploaded_jars: list[str] = []
-
-        try:
-            if jars_to_download:
-                http_downloader = HttpDownloader(tmp_folder_jar)
-                http_downloader.download_urls(jars_to_download)
-
-            for local_jar in os.listdir(tmp_folder_jar):
-                local_jar_path = os.path.join(tmp_folder_jar, local_jar)
-                if not os.path.isfile(local_jar_path):
+                key = f"scala_jars/codeartifact_cache/{filename}"
+                if object_exists(self.s3_bucket, key, client=self.s3_client):
+                    print(f"Found cached JAR in S3: s3://{self.s3_bucket}/{key}")
+                    jars.append(f"s3://{self.s3_bucket}/{key}")
                     continue
+            else:
+                key = f"{self.s3_prefix}/jars/{filename}"
+            jars.append(self._stream_to_s3(jar_url, key, codeartifact_maven_repo))
+        return ",".join(jars + (pre_provisioned_jars or []))
 
-                # Decide cache vs job-specific destination based on origin URL.
-                jar_from_codeartifact = False
-                for download_url in jars_to_download:
-                    if local_jar in download_url and "codeartifact" in download_url:
-                        jar_from_codeartifact = True
-                        break
+    def download_and_cache_archives(
+        self,
+        archive_paths: list[str],
+        codeartifact_maven_repo: str = "",
+        *,
+        upload: bool = True,
+    ) -> list[str]:
+        """Stage archives in S3 and return their URIs for ``spark.archives``.
 
-                if jar_from_codeartifact:
-                    s3_key = f"{s3_jar_cache_prefix}/{local_jar}"
-                    self.s3_client.upload_file(local_jar_path, self.s3_bucket, s3_key)
-                    uri = f"s3://{self.s3_bucket}/{s3_key}"
-                    print(f"Uploaded registry JAR to shared cache: {uri}")
-                    uploaded_jars.append(uri)
-                else:
-                    s3_key = f"{self.s3_prefix}/jars/{local_jar}"
-                    self.s3_client.upload_file(local_jar_path, self.s3_bucket, s3_key)
-                    uri = f"s3://{self.s3_bucket}/{s3_key}"
-                    print(f"Uploaded JAR to job-specific location: {uri}")
-                    uploaded_jars.append(uri)
+        S3 URIs pass through unchanged. CodeArtifact archives are cached by
+        host and repository path, which includes the version. SNAPSHOT
+        versions and other URLs go under this run's prefix. A ``#alias``
+        suffix is kept, so Spark unpacks the archive under that name. With
+        ``upload=False`` the URIs are computed without touching S3.
+        """
+        uris: list[str] = []
+        for entry in archive_paths:
+            url, _, alias = entry.partition("#")
+            if url.startswith(("s3://", "s3a://")):
+                uris.append(entry)
+                continue
+            parts = urlparse(url)
+            cacheable = "codeartifact" in url and "SNAPSHOT" not in url
+            if cacheable:
+                key = f"archives/codeartifact_cache/{parts.hostname}{parts.path}"
+            else:
+                key = f"{self.s3_prefix}/archives/{os.path.basename(parts.path)}"
+            if upload and not (
+                cacheable and object_exists(self.s3_bucket, key, client=self.s3_client)
+            ):
+                self._stream_to_s3(url, key, codeartifact_maven_repo)
+            uri = f"s3://{self.s3_bucket}/{key}"
+            uris.append(f"{uri}#{alias}" if alias else uri)
+        return uris
 
-        finally:
-            shutil.rmtree(tmp_folder_jar)
+    def _stream_to_s3(self, url: str, key: str, codeartifact_maven_repo: str = "") -> str:
+        """Stream ``url`` into this bucket at ``key`` without writing to local disk.
 
-        return ",".join(cached_jars + uploaded_jars + pre_provisioned_jars)
+        Credentials travel in the auth header rather than the URL, so the
+        error messages ``requests`` raises never include the token.
+        """
+        url, auth = _split_auth(url, codeartifact_maven_repo)
+        with requests.get(url, auth=auth, stream=True, timeout=300) as response:
+            response.raise_for_status()
+            response.raw.decode_content = True
+            self.s3_client.upload_fileobj(response.raw, self.s3_bucket, key)
+        uri = f"s3://{self.s3_bucket}/{key}"
+        print(f"Uploaded {url} to {uri}")
+        return uri
 
     def get_codeartifact_maven_repo(
         self,
@@ -378,5 +405,17 @@ class SparkAgnosticHelper:
             f"https://aws:{token}@{domain}-{domain_owner}"
             f".d.codeartifact.{region}.amazonaws.com/{repository_path.lstrip('/')}"
         )
-        print(f"CodeArtifact Maven repository available: {url}")
+        print(f"CodeArtifact Maven repository available: {mask_url_credentials(url)}")
         return url
+
+    def maven_repo_from_setup_info(self, setup_info: dict) -> str:
+        """Call ``get_codeartifact_maven_repo`` with the registry fields in ``setup_info``."""
+        return self.get_codeartifact_maven_repo(
+            domain=setup_info.get("codeartifact_maven_domain") or setup_info["codeartifact_domain"],
+            domain_owner=(
+                setup_info.get("codeartifact_maven_domain_owner")
+                or setup_info["codeartifact_domain_owner"]
+            ),
+            region=setup_info["codeartifact_region"],
+            repository_path=setup_info["codeartifact_maven_repository_path"],
+        )

@@ -8,7 +8,10 @@ from collections.abc import Mapping
 from overture_airflow_provider._retry_guard import record_launched_run
 from overture_airflow_provider.cluster_sizing import ClusterSize, WherobotsClusterSize
 from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
-from overture_airflow_provider.spark_platform_handlers import registered_catalog_names
+from overture_airflow_provider.spark_platform_handlers import (
+    _merge_spark_archives,
+    registered_catalog_names,
+)
 
 # Optional dependency: Wherobots SDK isn't installed in every environment.
 try:
@@ -215,29 +218,25 @@ def download_jars_wherobots(
 
     print("Downloading spark jars from CodeArtifact/Maven and uploading to S3")
 
-    pre_provisioned_s3_paths = []
-    jar_urls_to_download = []
+    pre_provisioned_s3_paths, jar_urls_to_download = helper.split_jar_paths(spark_jar_paths)
+    archive_paths = setup_info.get("spark_archive_paths", [])
 
-    for spark_jar_path in spark_jar_paths:
-        if not spark_jar_path or spark_jar_path.strip() == "":
-            continue
-        if spark_jar_path.startswith("s3://"):
-            pre_provisioned_s3_paths.append(spark_jar_path)
-        elif spark_jar_path.startswith("https://"):
-            jar_urls_to_download.append(spark_jar_path)
-        else:
-            s3_jar_path = f"s3://{setup_info['s3_assets_bucket']}/scala_jars/{spark_jar_path}"
-            pre_provisioned_s3_paths.append(s3_jar_path)
+    codeartifact_maven_repo = ""
+    urls = jar_urls_to_download + [p for p in archive_paths if p.startswith("https://")]
+    if any("codeartifact" in url for url in urls):
+        codeartifact_maven_repo = helper.maven_repo_from_setup_info(setup_info)
 
     jars_s3_str = helper.download_and_cache_jars(
         jar_urls=jar_urls_to_download,
         pre_provisioned_jars=pre_provisioned_s3_paths,
+        codeartifact_maven_repo=codeartifact_maven_repo,
     )
 
     jars_s3 = jars_s3_str.split(",") if jars_s3_str else []
 
     return {
         "jars_s3": jars_s3,
+        "archives_s3": helper.download_and_cache_archives(archive_paths, codeartifact_maven_repo),
     }
 
 
@@ -385,6 +384,7 @@ def build_wherobots_operator_kwargs(
         spark_configs = dict(extra_spark_conf)
 
     spark_configs = {k: str(v) for k, v in spark_configs.items()}
+    spark_configs = _merge_spark_archives(spark_configs, jar_info.get("archives_s3"))
 
     spark_configs = _strip_unsupported_wherobots_keys(spark_configs)
     spark_configs = _inject_wherobots_catalog_credentials(

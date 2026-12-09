@@ -63,7 +63,10 @@ from overture_airflow_provider.config import (
 )
 from overture_airflow_provider.iceberg import resolve_iceberg_spark_config
 from overture_airflow_provider.setup_info import rehydrate, to_xcom
-from overture_airflow_provider.spark_platform_handlers import get_platform_handler
+from overture_airflow_provider.spark_platform_handlers import (
+    check_archive_support,
+    get_platform_handler,
+)
 
 # Task Documentation for these two: see test_task_doc_md.py for why doc_md is
 # passed explicitly here instead of relying on @task's docstring auto-populate.
@@ -102,6 +105,7 @@ def spark_agnostic_task_group(
     class_name: str = "",
     python_packages: str = "",
     spark_jar_paths: str = "",
+    spark_archive_paths: str = "",
     spark_cluster_desired_worker_cores: str = "",
     spark_cluster_size_name: str = "",
     spark_cluster_desired_workers: str = "",
@@ -135,6 +139,9 @@ def spark_agnostic_task_group(
         python_packages: Space-separated package specs to download from the
             registry (e.g. ``"my-spark-pkg==1.0 numba"``).
         spark_jar_paths: Comma-separated JAR paths or S3/DBFS URIs.
+        spark_archive_paths: Comma-separated archive URLs or S3 URIs, each with an
+            optional ``#alias``. They are staged to S3 and added to ``spark.archives``
+            Glue and Wherobots only.
         spark_cluster_desired_worker_cores: Total desired worker vCPUs.
         spark_cluster_size_name: Named cluster size (Wherobots only).
         spark_cluster_desired_workers: Explicit worker count.
@@ -180,6 +187,7 @@ def spark_agnostic_task_group(
         TaskGroup containing five tasks: ``setup``, ``download_python_packages``,
         ``download_jars``, ``setup_cluster``, ``execute_spark_job``.
     """
+    check_archive_support(spark_impl_name, spark_archive_paths)
     return _spark_agnostic_task_group.override(group_id=group_id)(
         spark_impl_name=spark_impl_name,
         sedona_version=sedona_version,
@@ -188,6 +196,7 @@ def spark_agnostic_task_group(
         class_name=class_name,
         python_packages=python_packages,
         spark_jar_paths=spark_jar_paths,
+        spark_archive_paths=spark_archive_paths,
         spark_cluster_desired_worker_cores=spark_cluster_desired_worker_cores,
         spark_cluster_size_name=spark_cluster_size_name,
         spark_cluster_desired_workers=spark_cluster_desired_workers,
@@ -255,6 +264,7 @@ def _spark_agnostic_task_group(
     class_name: str = "",
     python_packages: str = "",
     spark_jar_paths: str = "",
+    spark_archive_paths: str = "",
     spark_cluster_desired_worker_cores: str = "",
     spark_cluster_size_name: str = "",
     spark_cluster_desired_workers: str = "",
@@ -296,6 +306,7 @@ def _spark_agnostic_task_group(
         job_name: str,
         parameters: str,
         spark_jar_paths: str,
+        spark_archive_paths: str = "",
     ):
         """Resolve versions, build run identifier, project setup_info to XCom."""
         setup_info = setup_spark_job(
@@ -306,6 +317,7 @@ def _spark_agnostic_task_group(
             job_name=job_name,
             parameters=parameters,
             spark_jar_paths=spark_jar_paths,
+            spark_archive_paths=spark_archive_paths,
             package_registry=package_registry,
             artifact_store=artifact_store,
             glue_config=glue_config,
@@ -370,6 +382,7 @@ def _spark_agnostic_task_group(
         job_name=job_name,
         parameters=parameters,
         spark_jar_paths=spark_jar_paths,
+        spark_archive_paths=spark_archive_paths,
     )
     package_result = download_packages_task(
         setup_info=setup_result,

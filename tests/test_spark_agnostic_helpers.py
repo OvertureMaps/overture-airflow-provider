@@ -1,10 +1,12 @@
 """Tests for SparkAgnosticHelper."""
 
+import io
 import os
 import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from botocore.exceptions import ClientError
 
 from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
@@ -266,82 +268,118 @@ class TestDownloadAndCachePythonPackages:
         assert len(s3._uploaded) == 1
 
 
+_CA_HOST = "d-111111111111.d.codeartifact.us-west-2.amazonaws.com"
+_CA_REPO = f"https://aws:TOKEN@{_CA_HOST}/maven/repo"
+_RUN_PREFIX = "spark-agnostic-operator/test.Job/20240101120000"
+_REQUESTS_GET = "overture_airflow_provider.spark_agnostic_helpers.requests.get"
+
+
+def _stage_jars(jar_urls, existing_keys=None, pre_provisioned=None, repo=""):
+    s3 = _make_s3_mock(existing_keys)
+    with patch(_REQUESTS_GET) as get:
+        result = _make_helper(s3).download_and_cache_jars(jar_urls, pre_provisioned, repo)
+    return result, s3, get
+
+
+def _uploaded_keys(s3):
+    return [call.args[2] for call in s3.upload_fileobj.call_args_list]
+
+
 class TestDownloadAndCacheJars:
-    def _run(self, jar_urls, existing_s3_keys=None, pre_provisioned=None):
-        s3_mock = _make_s3_mock(existing_s3_keys)
-        helper = _make_helper(s3_mock)
-
-        with patch("overture_airflow_provider.spark_agnostic_helpers.HttpDownloader") as MockHttp:
-            tmp_dir = tempfile.mkdtemp()
-            MockHttp.return_value = MagicMock()
-
-            def _fake_dl(urls):
-                paths = []
-                for url in urls:
-                    fname = url.rstrip("/").split("/")[-1].split("?")[0]
-                    p = os.path.join(tmp_dir, fname)
-                    open(p, "wb").close()
-                    paths.append(p)
-                return paths
-
-            MockHttp.return_value.download_urls.side_effect = _fake_dl
-
-            with patch(
-                "overture_airflow_provider.spark_agnostic_helpers.tempfile.mkdtemp",
-                return_value=tmp_dir,
-            ):
-                result = helper.download_and_cache_jars(
-                    jar_urls=jar_urls,
-                    pre_provisioned_jars=pre_provisioned or [],
-                )
-
-        return result, s3_mock
-
     def test_codeartifact_jar_cached_on_hit(self):
-        jar_url = "https://example-123.d.codeartifact.us-west-2.amazonaws.com/maven/example-maven/my-job-1.0.jar"
-        jar_fname = "my-job-1.0.jar"
-        cache_key = f"scala_jars/codeartifact_cache/{jar_fname}"
+        key = "scala_jars/codeartifact_cache/x-1.0.jar"
+        result, _, get = _stage_jars([f"https://{_CA_HOST}/maven/repo/x-1.0.jar"], {key})
+        get.assert_not_called()
+        assert result == f"s3://test-glue-assets/{key}"
 
-        result, s3 = self._run(
-            jar_urls=[jar_url],
-            existing_s3_keys={cache_key},
-        )
+    def test_codeartifact_jar_uploaded_to_cache_on_miss(self):
+        _, s3, _ = _stage_jars([f"https://{_CA_HOST}/maven/repo/x-1.0.jar"])
+        assert _uploaded_keys(s3) == ["scala_jars/codeartifact_cache/x-1.0.jar"]
 
-        assert len(s3._uploaded) == 0
-        assert f"s3://test-glue-assets/{cache_key}" in result
+    def test_other_jar_uploaded_to_run_prefix(self):
+        _, s3, _ = _stage_jars(["https://repo1.maven.org/maven2/x/sedona.jar"])
+        assert _uploaded_keys(s3) == [f"{_RUN_PREFIX}/jars/sedona.jar"]
 
-    def test_codeartifact_jar_uploaded_on_miss(self):
-        jar_url = "https://example-123.d.codeartifact.us-west-2.amazonaws.com/maven/example-maven/my-job-1.0.jar"
+    def test_blank_urls_skipped_and_pre_provisioned_appended(self):
+        result, _, get = _stage_jars(["", "  "], pre_provisioned=["s3://b/a.jar", "s3://b/b.jar"])
+        get.assert_not_called()
+        assert result == "s3://b/a.jar,s3://b/b.jar"
 
-        result, s3 = self._run(jar_urls=[jar_url])
 
-        assert len(s3._uploaded) == 1
-        assert "scala_jars/codeartifact_cache/my-job-1.0.jar" in s3._uploaded[0][1]
+class TestCodeArtifactCredentials:
+    def test_repo_credentials_sent_as_auth_to_same_host(self):
+        url = f"https://{_CA_HOST}/maven/repo/x-1.0.jar"
+        _, _, get = _stage_jars([url], repo=_CA_REPO)
+        get.assert_called_once_with(url, auth=("aws", "TOKEN"), stream=True, timeout=300)
 
-    def test_non_codeartifact_jar_uploaded_to_job_prefix(self):
-        jar_url = "https://repo1.maven.org/maven2/org/apache/sedona/sedona.jar"
+    def test_credentials_not_sent_to_other_hosts(self):
+        other = "https://e-222222222222.d.codeartifact.us-west-2.amazonaws.com/maven/r/x.jar"
+        _, _, get = _stage_jars([other], repo=_CA_REPO)
+        get.assert_called_once_with(other, auth=None, stream=True, timeout=300)
 
-        result, s3 = self._run(jar_urls=[jar_url])
+    def test_download_error_does_not_include_token(self):
+        def not_found(url, **kwargs):
+            response = requests.Response()
+            response.status_code, response.reason, response.url = 404, "Not Found", url
+            response.raw = io.BytesIO()
+            return response
 
-        assert len(s3._uploaded) == 1
-        uploaded_key = s3._uploaded[0][1]
-        assert "scala_jars/codeartifact_cache" not in uploaded_key
-        assert "test.Job" in uploaded_key or "jars" in uploaded_key
+        helper = _make_helper(_make_s3_mock())
+        with (
+            patch(_REQUESTS_GET, side_effect=not_found),
+            pytest.raises(requests.HTTPError) as exc,
+        ):
+            helper.download_and_cache_jars([f"https://aws:TOKEN@{_CA_HOST}/maven/repo/x.jar"])
+        assert _CA_HOST in str(exc.value)
+        assert "TOKEN" not in str(exc.value)
 
-    def test_pre_provisioned_s3_paths_included(self):
-        pre = ["s3://my-bucket/scala_jars/pre-existing.jar"]
-        result, s3 = self._run(jar_urls=[], pre_provisioned=pre)
-        assert "s3://my-bucket/scala_jars/pre-existing.jar" in result
+    def test_maven_repo_log_masks_token(self, capsys):
+        client = MagicMock()
+        client.get_authorization_token.return_value = {"authorizationToken": "TOKEN"}
+        with patch(
+            "overture_airflow_provider.spark_agnostic_helpers.boto3.client", return_value=client
+        ):
+            url = _make_helper(MagicMock()).get_codeartifact_maven_repo(
+                "d", "111111111111", "us-west-2", "maven/repo"
+            )
+        assert url == _CA_REPO
+        assert "TOKEN" not in capsys.readouterr().out
 
-    def test_empty_jar_url_skipped(self):
-        result, s3 = self._run(jar_urls=["", "  "])
-        assert len(s3._uploaded) == 0
 
-    def test_result_is_comma_separated_string(self):
-        pre = [
-            "s3://bucket/a.jar",
-            "s3://bucket/b.jar",
-        ]
-        result, _ = self._run(jar_urls=[], pre_provisioned=pre)
-        parts = result.split(",")
-        assert len(parts) == 2
+class TestDownloadAndCacheArchives:
+    _URL = f"https://{_CA_HOST}/maven/repo/org/lp/2.0/lp-2.0.tar.gz"
+    _KEY = f"archives/codeartifact_cache/{_CA_HOST}/maven/repo/org/lp/2.0/lp-2.0.tar.gz"
+
+    def _stage(self, entries, existing_keys=None, **kwargs):
+        s3 = _make_s3_mock(existing_keys)
+        with patch(_REQUESTS_GET) as get:
+            uris = _make_helper(s3).download_and_cache_archives(entries, _CA_REPO, **kwargs)
+        return uris, s3, get
+
+    def test_codeartifact_archive_streamed_to_versioned_key(self):
+        uris, s3, get = self._stage([f"{self._URL}#lp"])
+        get.assert_called_once_with(self._URL, auth=("aws", "TOKEN"), stream=True, timeout=300)
+        assert _uploaded_keys(s3) == [self._KEY]
+        assert uris == [f"s3://test-glue-assets/{self._KEY}#lp"]
+
+    def test_cached_archive_not_downloaded(self):
+        uris, _, get = self._stage([self._URL], {self._KEY})
+        get.assert_not_called()
+        assert uris == [f"s3://test-glue-assets/{self._KEY}"]
+
+    def test_snapshot_archive_restaged_under_run_prefix(self):
+        url = f"https://{_CA_HOST}/maven/repo/org/lp/2.0-SNAPSHOT/lp-2.0-SNAPSHOT.tar.gz"
+        uris, s3, _ = self._stage([url])
+        s3.head_object.assert_not_called()
+        assert uris == [f"s3://test-glue-assets/{_RUN_PREFIX}/archives/lp-2.0-SNAPSHOT.tar.gz"]
+
+    def test_s3_archive_passes_through(self):
+        uris, _, get = self._stage(["s3a://b/lp.tar.gz#lp"])
+        get.assert_not_called()
+        assert uris == ["s3a://b/lp.tar.gz#lp"]
+
+    def test_upload_false_does_not_touch_s3(self):
+        uris, s3, get = self._stage([f"{self._URL}#lp"], upload=False)
+        get.assert_not_called()
+        s3.head_object.assert_not_called()
+        assert uris == [f"s3://test-glue-assets/{self._KEY}#lp"]

@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from overture_airflow_provider.config import IcebergConfig, WherobotsConfig
+from overture_airflow_provider.config import ArtifactStoreConfig, IcebergConfig, WherobotsConfig
 from overture_airflow_provider.render import (
     RenderResult,
     _jsonify,
@@ -484,3 +484,37 @@ def test_jsonify_handles_enums_and_nesting():
     assert out["plain"] == "string"
     # Result must round-trip through JSON.
     json.dumps(out)
+
+
+_CA_ARCHIVE = (
+    "https://d-111111111111.d.codeartifact.us-west-2.amazonaws.com/"
+    "maven/repo/org/lp/2.0/lp-2.0.tar.gz#lp"
+)
+_STAGED_ARCHIVE = (
+    "s3://assets/archives/codeartifact_cache/d-111111111111.d.codeartifact.us-west-2.amazonaws.com/"
+    "maven/repo/org/lp/2.0/lp-2.0.tar.gz#lp"
+)
+
+
+@pytest.mark.parametrize("spark_impl_name", ["GLUE_v5", "WHEROBOTS_v1_5_0"])
+def test_render_appends_staged_archives_to_spark_archives(spark_impl_name):
+    result = render_spark_job(
+        spark_impl_name=spark_impl_name,
+        spark_archive_paths=_CA_ARCHIVE,
+        extra_spark_conf={"spark.archives": "s3://b/mine.tar.gz#mine"},
+        artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
+        **_COMMON_KWARGS,
+    )
+    expected = f"s3://b/mine.tar.gz#mine,{_STAGED_ARCHIVE}"
+    if spark_impl_name == "GLUE_v5":
+        conf = result.submit_payload["create_job_kwargs"]["DefaultArguments"]["--conf"]
+        assert f"spark.archives={expected}" in conf
+    else:
+        assert result.operator_kwargs["environment"]["sparkConfigs"]["spark.archives"] == expected
+
+
+def test_render_rejects_archives_on_databricks():
+    with pytest.raises(ValueError, match="not supported on Databricks"):
+        render_spark_job(
+            spark_impl_name="DATABRICKS_v15", spark_archive_paths=_CA_ARCHIVE, **_COMMON_KWARGS
+        )

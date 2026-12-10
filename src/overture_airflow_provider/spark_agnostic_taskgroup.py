@@ -139,9 +139,9 @@ def spark_agnostic_task_group(
         python_packages: Space-separated package specs to download from the
             registry (e.g. ``"my-spark-pkg==1.0 numba"``).
         spark_jar_paths: Comma-separated JAR paths or S3/DBFS URIs.
-        spark_archive_paths: Comma-separated S3 URIs or URLs in the CodeArtifact
-            Maven repository, each with an optional ``#alias``. They are staged to
-            S3 and added to ``spark.archives``. Glue and Wherobots only.
+        spark_archive_paths: Comma-separated archive URLs or S3 URIs, each with an
+            optional ``#alias``. They are staged to S3 and added to ``spark.archives``
+            Glue and Wherobots only.
         spark_cluster_desired_worker_cores: Total desired worker vCPUs.
         spark_cluster_size_name: Named cluster size (Wherobots only).
         spark_cluster_desired_workers: Explicit worker count.

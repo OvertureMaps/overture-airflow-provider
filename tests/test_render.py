@@ -6,12 +6,7 @@ import re
 
 import pytest
 
-from overture_airflow_provider.config import (
-    ArtifactStoreConfig,
-    IcebergConfig,
-    PackageRegistryConfig,
-    WherobotsConfig,
-)
+from overture_airflow_provider.config import ArtifactStoreConfig, IcebergConfig, WherobotsConfig
 from overture_airflow_provider.render import (
     RenderResult,
     _jsonify,
@@ -499,17 +494,6 @@ _STAGED_ARCHIVE = (
     "s3://assets/archives/codeartifact_cache/d-111111111111.d.codeartifact.us-west-2.amazonaws.com/"
     "maven/repo/org/lp/2.0/lp-2.0.tar.gz#lp"
 )
-_ARCHIVE_KWARGS = {
-    **_COMMON_KWARGS,
-    "artifact_store": ArtifactStoreConfig(s3_bucket="assets"),
-    "package_registry": PackageRegistryConfig(
-        domain_owner="111111111111",
-        domain="d",
-        repository="pypi",
-        region="us-west-2",
-        maven_repository="repo",
-    ),
-}
 
 
 @pytest.mark.parametrize("spark_impl_name", ["GLUE_v5", "WHEROBOTS_v1_5_0"])
@@ -518,7 +502,8 @@ def test_render_appends_staged_archives_to_spark_archives(spark_impl_name):
         spark_impl_name=spark_impl_name,
         spark_archive_paths=_CA_ARCHIVE,
         extra_spark_conf={"spark.archives": "s3://b/mine.tar.gz#mine"},
-        **_ARCHIVE_KWARGS,
+        artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
+        **_COMMON_KWARGS,
     )
     expected = f"s3://b/mine.tar.gz#mine,{_STAGED_ARCHIVE}"
     if spark_impl_name == "GLUE_v5":
@@ -535,18 +520,13 @@ def test_render_rejects_archives_on_databricks():
         )
 
 
-def test_render_rejects_archives_from_other_repositories():
-    other = _CA_ARCHIVE.replace("maven/repo/", "maven/other/")
-    with pytest.raises(ValueError, match="configured CodeArtifact Maven repository"):
-        render_spark_job(spark_impl_name="GLUE_v5", spark_archive_paths=other, **_ARCHIVE_KWARGS)
-
-
 def test_render_preserves_archives_when_pre_resolved_jar_info_omits_them():
     result = render_spark_job(
         spark_impl_name="WHEROBOTS_v1_5_0",
         spark_archive_paths=_CA_ARCHIVE,
+        artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
         pre_resolved_jar_info={"jars_s3": ["s3://assets/custom.jar"]},
-        **_ARCHIVE_KWARGS,
+        **_COMMON_KWARGS,
     )
     assert (
         result.operator_kwargs["environment"]["sparkConfigs"]["spark.archives"] == _STAGED_ARCHIVE

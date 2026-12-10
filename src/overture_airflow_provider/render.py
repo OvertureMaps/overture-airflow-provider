@@ -340,11 +340,7 @@ def _stub_archives_s3(setup_info: dict) -> list[str]:
         s3_bucket=setup_info["s3_assets_bucket"] or "REPLACE-ME-bucket",
         s3_root=setup_info["s3_assets_root"],
     )
-    paths = setup_info["spark_archive_paths"]
-    repo = ""
-    if any(not p.startswith(("s3://", "s3a://")) for p in paths):
-        repo = helper.maven_repo_from_setup_info(setup_info, with_token=False)
-    return helper.download_and_cache_archives(paths, repo, upload=False)
+    return helper.download_and_cache_archives(setup_info["spark_archive_paths"], upload=False)
 
 
 def _glue_cli(

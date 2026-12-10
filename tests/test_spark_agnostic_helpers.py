@@ -430,21 +430,13 @@ class TestDownloadAndCacheArchives:
         url = f"https://{_CA_HOST}/maven/repo/org/lp/2.0-SNAPSHOT/lp-2.0-SNAPSHOT.tar.gz"
         uris, s3, _ = self._stage([url])
         s3.head_object.assert_not_called()
-        assert len(uris) == 1
-        assert uris[0].startswith(f"s3://test-glue-assets/{_RUN_PREFIX}/archives/")
-        assert uris[0].endswith("/lp-2.0-SNAPSHOT.tar.gz")
+        key = f"{_RUN_PREFIX}/archives/{_CA_HOST}/maven/repo/org/lp/2.0-SNAPSHOT/lp-2.0-SNAPSHOT.tar.gz"
+        assert _uploaded_keys(s3) == [key]
+        assert uris == [f"s3://test-glue-assets/{key}"]
 
-    def test_same_filename_non_cacheable_archives_do_not_collide(self):
-        uris, s3, _ = self._stage(
-            [
-                "https://files.example.com/v1/data.tar.gz#first",
-                "https://files.example.com/v2/data.tar.gz#second",
-            ]
-        )
-        keys = _uploaded_keys(s3)
-        assert len(keys) == 2
-        assert keys[0] != keys[1]
-        assert uris[0].endswith("#first") and uris[1].endswith("#second")
+    def test_archive_rejected_without_configured_repo(self):
+        with pytest.raises(ValueError, match="configured CodeArtifact Maven repository"):
+            _make_helper(_make_s3_mock()).download_and_cache_archives([self._URL])
 
     def test_s3_archive_passes_through(self):
         uris, _, get = self._stage(["s3a://b/lp.tar.gz#lp"])
@@ -462,7 +454,12 @@ class TestDownloadAndCacheArchives:
         [
             f"http://{_CA_HOST}/maven/repo/lp.tar.gz",
             "http://169.254.169.254/latest/meta-data/",
+            "https://files.example.com/maven/repo/lp.tar.gz",
+            f"https://{_CA_HOST}:8443/maven/repo/lp.tar.gz",
+            f"https://{_CA_HOST}/maven/other/lp.tar.gz",
+            f"https://{_CA_HOST}/maven/repository/lp.tar.gz",
             f"https://{_CA_HOST}/maven/repo/../../scala_jars/x.jar",
+            f"https://{_CA_HOST}/maven/repo/%2e%2e/other/lp.tar.gz",
             "s3://b/lp.tar.gz#lp --conf spark.driver.extraJavaOptions=-Dx",
             "s3://b/lp.tar.gz#../escape",
             "s3://b/lp.tar.gz#a/b",

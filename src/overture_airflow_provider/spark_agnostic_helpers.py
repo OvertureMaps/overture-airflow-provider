@@ -5,7 +5,6 @@ files from a private package registry (CodeArtifact) and Maven repositories.
 """
 
 import datetime
-import hashlib
 import os
 import shutil
 import tempfile
@@ -358,12 +357,15 @@ class SparkAgnosticHelper:
     ) -> list[str]:
         """Stage archives in S3 and return their URIs for ``spark.archives``.
 
-        S3 URIs pass through unchanged. CodeArtifact archives are cached by
-        host and repository path, which includes the version. SNAPSHOT
-        versions and other URLs go under this run's prefix. A ``#alias``
+        Archives must be S3 URIs or files in the configured CodeArtifact Maven
+        repository. S3 URIs pass through unchanged. CodeArtifact archives are
+        cached by repository path, which includes the version. SNAPSHOT
+        versions are staged under this run's prefix instead. A ``#alias``
         suffix is kept, so Spark unpacks the archive under that name. With
         ``upload=False`` the URIs are computed without touching S3.
         """
+        repo = urlparse(codeartifact_maven_repo)
+        repo_path = repo.path.rstrip("/") + "/"
         uris: list[str] = []
         for entry in archive_paths:
             if any(c.isspace() or ord(c) < 32 for c in entry):
@@ -380,19 +382,23 @@ class SparkAgnosticHelper:
                 uris.append(entry)
                 continue
             parts = urlparse(url)
-            if parts.scheme != "https" or not parts.hostname:
-                raise ValueError("Unsupported archive URI (expected s3://, s3a://, or https://)")
-            if "\\" in parts.path or any(seg in (".", "..") for seg in parts.path.split("/")):
-                raise ValueError("Invalid archive path")
-            cacheable = (
-                _is_codeartifact_host(parts.hostname, codeartifact_maven_repo)
-                and "SNAPSHOT" not in parts.path
-            )
-            if cacheable:
-                key = f"archives/codeartifact_cache/{parts.hostname}{parts.path}"
-            else:
-                digest = hashlib.sha256(url.encode()).hexdigest()[:12]
-                key = f"{self.s3_prefix}/archives/{digest}/{os.path.basename(parts.path)}"
+            path = unquote(parts.path)
+            if not (
+                parts.scheme == "https"
+                and repo.hostname
+                and parts.hostname == repo.hostname
+                and (parts.port or 443) == (repo.port or 443)
+                and path.startswith(repo_path)
+                and "\\" not in path
+                and not any(seg in (".", "..") for seg in path.split("/"))
+            ):
+                raise ValueError(
+                    "Archives must be s3:// URIs or files in the configured "
+                    "CodeArtifact Maven repository"
+                )
+            cacheable = "SNAPSHOT" not in path
+            base = "archives/codeartifact_cache" if cacheable else f"{self.s3_prefix}/archives"
+            key = f"{base}/{parts.hostname}{parts.path}"
             if upload and not (
                 cacheable and object_exists(self.s3_bucket, key, client=self.s3_client)
             ):
@@ -433,15 +439,22 @@ class SparkAgnosticHelper:
         domain_owner: str,
         region: str,
         repository_path: str,
+        *,
+        with_token: bool = True,
     ) -> str:
         """Return a CodeArtifact Maven repo URL with an embedded auth token.
 
         Returns an empty string when ``domain``, ``domain_owner``, or
-        ``repository_path`` is empty (no Maven mirror configured).
+        ``repository_path`` is empty (no Maven mirror configured). With
+        ``with_token=False`` the URL has no credentials and AWS isn't called.
         """
         if not domain or not domain_owner or not repository_path:
             print("CodeArtifact Maven repository not configured; skipping")
             return ""
+
+        host = f"{domain}-{domain_owner}.d.codeartifact.{region}.amazonaws.com"
+        if not with_token:
+            return f"https://{host}/{repository_path.lstrip('/')}"
 
         codeartifact_client = boto3.client("codeartifact", region_name=region)
         token_response = codeartifact_client.get_authorization_token(
@@ -449,14 +462,11 @@ class SparkAgnosticHelper:
         )
         token = token_response["authorizationToken"]
 
-        url = (
-            f"https://aws:{token}@{domain}-{domain_owner}"
-            f".d.codeartifact.{region}.amazonaws.com/{repository_path.lstrip('/')}"
-        )
+        url = f"https://aws:{token}@{host}/{repository_path.lstrip('/')}"
         print(f"CodeArtifact Maven repository available: {mask_url_credentials(url)}")
         return url
 
-    def maven_repo_from_setup_info(self, setup_info: dict) -> str:
+    def maven_repo_from_setup_info(self, setup_info: dict, *, with_token: bool = True) -> str:
         """Call ``get_codeartifact_maven_repo`` with the registry fields in ``setup_info``."""
         return self.get_codeartifact_maven_repo(
             domain=setup_info.get("codeartifact_maven_domain") or setup_info["codeartifact_domain"],
@@ -466,4 +476,5 @@ class SparkAgnosticHelper:
             ),
             region=setup_info["codeartifact_region"],
             repository_path=setup_info["codeartifact_maven_repository_path"],
+            with_token=with_token,
         )

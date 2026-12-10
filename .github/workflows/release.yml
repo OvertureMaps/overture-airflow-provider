@@ -38,13 +38,13 @@ jobs:
       # PSR and its pins live in pyproject.toml's `release` dependency group. Run with uv, not
       # the official Docker action, which resolves an unpinned GitPython at image-build time.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
       - name: Generate app token
         id: app-token
-        uses: OvertureMaps/workflows/.github/actions/releaser-token@b7c248ccc5c359f79d425e95207d7ebe0358ed80 # v1.0.4
+        uses: OvertureMaps/workflows/.github/actions/releaser-token@8a58b23bf6478fffcc0d2da824b6fa72cb98bd86 # v2.1.0
 
       # `--print` only computes the next version (no commit, tag, or push). When there are no
       # releasable commits it prints the current version, whose tag already exists, so a re-run

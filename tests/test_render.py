@@ -518,3 +518,16 @@ def test_render_rejects_archives_on_databricks():
         render_spark_job(
             spark_impl_name="DATABRICKS_v15", spark_archive_paths=_CA_ARCHIVE, **_COMMON_KWARGS
         )
+
+
+def test_render_preserves_archives_when_pre_resolved_jar_info_omits_them():
+    result = render_spark_job(
+        spark_impl_name="WHEROBOTS_v1_5_0",
+        spark_archive_paths=_CA_ARCHIVE,
+        artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
+        pre_resolved_jar_info={"jars_s3": ["s3://assets/custom.jar"]},
+        **_COMMON_KWARGS,
+    )
+    assert (
+        result.operator_kwargs["environment"]["sparkConfigs"]["spark.archives"] == _STAGED_ARCHIVE
+    )

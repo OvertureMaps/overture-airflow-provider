@@ -4,10 +4,14 @@ import json
 import re
 import shutil
 from collections.abc import Mapping
+from urllib.parse import urlparse
 
 from overture_airflow_provider._retry_guard import record_launched_run
 from overture_airflow_provider.cluster_sizing import ClusterSize, WherobotsClusterSize
-from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
+from overture_airflow_provider.spark_agnostic_helpers import (
+    SparkAgnosticHelper,
+    _is_codeartifact_host,
+)
 from overture_airflow_provider.spark_platform_handlers import (
     _merge_spark_archives,
     registered_catalog_names,
@@ -223,7 +227,7 @@ def download_jars_wherobots(
 
     codeartifact_maven_repo = ""
     urls = jar_urls_to_download + [p for p in archive_paths if p.startswith("https://")]
-    if any("codeartifact" in url for url in urls):
+    if any(_is_codeartifact_host(urlparse(url).hostname) for url in urls):
         codeartifact_maven_repo = helper.maven_repo_from_setup_info(setup_info)
 
     jars_s3_str = helper.download_and_cache_jars(

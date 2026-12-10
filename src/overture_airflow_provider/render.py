@@ -294,7 +294,7 @@ def _stub_package_info_glue(
 
 def _stub_jar_info_glue(setup_info: dict, pre_resolved: dict | None) -> dict:
     if pre_resolved is not None:
-        return pre_resolved
+        return {"archives_s3": _stub_archives_s3(setup_info), **pre_resolved}
     bucket = setup_info["s3_assets_bucket"] or "REPLACE-ME-bucket"
     sedona_packages = ",".join(
         SparkSedona.getSedonaJarPackages(
@@ -328,7 +328,7 @@ def _stub_package_info_wherobots(setup_info: dict, pre_resolved: dict | None) ->
 
 def _stub_jar_info_wherobots(setup_info: dict, pre_resolved: dict | None) -> dict:
     if pre_resolved is not None:
-        return pre_resolved
+        return {"archives_s3": _stub_archives_s3(setup_info), **pre_resolved}
     return {"jars_s3": [], "archives_s3": _stub_archives_s3(setup_info)}
 
 
@@ -385,7 +385,6 @@ def render_spark_job(
     job_name: str = "",
     python_packages: str = "",
     spark_jar_paths: str = "",
-    spark_archive_paths: str = "",
     extra_spark_conf: dict | None = None,
     extra_spark_env_vars: str = "{}",
     spark_cluster_size: str = "",
@@ -402,6 +401,7 @@ def render_spark_job(
     dag_id: str = "",
     pre_resolved_package_info: dict | None = None,
     pre_resolved_jar_info: dict | None = None,
+    spark_archive_paths: str = "",
 ) -> RenderResult:
     """Render the platform submission payload without invoking Airflow.
 

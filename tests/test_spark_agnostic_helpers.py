@@ -300,6 +300,10 @@ class TestDownloadAndCacheJars:
         _, s3, _ = _stage_jars(["https://repo1.maven.org/maven2/x/sedona.jar"])
         assert _uploaded_keys(s3) == [f"{_RUN_PREFIX}/jars/sedona.jar"]
 
+    def test_spoofed_codeartifact_path_not_cached_globally(self):
+        _, s3, _ = _stage_jars(["https://attacker.example/codeartifact/sedona.jar"], repo=_CA_REPO)
+        assert _uploaded_keys(s3) == [f"{_RUN_PREFIX}/jars/sedona.jar"]
+
     def test_blank_urls_skipped_and_pre_provisioned_appended(self):
         result, _, get = _stage_jars(["", "  "], pre_provisioned=["s3://b/a.jar", "s3://b/b.jar"])
         get.assert_not_called()
@@ -317,6 +321,17 @@ class TestCodeArtifactCredentials:
         _, _, get = _stage_jars([other], repo=_CA_REPO)
         get.assert_called_once_with(other, auth=None, stream=True, timeout=300)
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            f"http://{_CA_HOST}/maven/repo/x.jar",
+            f"https://{_CA_HOST}:8443/maven/repo/x.jar",
+        ],
+    )
+    def test_credentials_not_sent_over_http_or_other_port(self, url):
+        _, _, get = _stage_jars([url], repo=_CA_REPO)
+        get.assert_called_once_with(url, auth=None, stream=True, timeout=300)
+
     def test_download_error_does_not_include_token(self):
         def not_found(url, **kwargs):
             response = requests.Response()
@@ -332,6 +347,45 @@ class TestCodeArtifactCredentials:
             helper.download_and_cache_jars([f"https://aws:TOKEN@{_CA_HOST}/maven/repo/x.jar"])
         assert _CA_HOST in str(exc.value)
         assert "TOKEN" not in str(exc.value)
+
+    def test_embedded_username_and_percent_encoded_credentials_stripped(self):
+        _, _, get = _stage_jars([f"https://user%40org:p%40ss@{_CA_HOST}/maven/repo/x.jar"])
+        get.assert_called_once_with(
+            f"https://{_CA_HOST}/maven/repo/x.jar",
+            auth=("user@org", "p@ss"),
+            stream=True,
+            timeout=300,
+        )
+
+    def test_username_only_credentials_stripped(self):
+        _, _, get = _stage_jars([f"https://tokenonly@{_CA_HOST}/maven/repo/x.jar"])
+        get.assert_called_once_with(
+            f"https://{_CA_HOST}/maven/repo/x.jar",
+            auth=("tokenonly", ""),
+            stream=True,
+            timeout=300,
+        )
+
+    def test_presigned_query_omitted_from_logs_and_errors(self, capsys):
+        url = "https://files.example.com/model.tar.gz?X-Amz-Signature=SECRET_SIG"
+        _, _, _ = _stage_jars([url])
+        out = capsys.readouterr().out
+        assert "SECRET_SIG" not in out
+        assert "https://files.example.com/model.tar.gz" in out
+
+        def forbidden(req_url, **kwargs):
+            response = requests.Response()
+            response.status_code, response.reason, response.url = 403, "Forbidden", req_url
+            response.raw = io.BytesIO()
+            return response
+
+        helper = _make_helper(_make_s3_mock())
+        with (
+            patch(_REQUESTS_GET, side_effect=forbidden),
+            pytest.raises(requests.HTTPError) as exc,
+        ):
+            helper.download_and_cache_jars([url])
+        assert "SECRET_SIG" not in str(exc.value)
 
     def test_maven_repo_log_masks_token(self, capsys):
         client = MagicMock()
@@ -371,7 +425,21 @@ class TestDownloadAndCacheArchives:
         url = f"https://{_CA_HOST}/maven/repo/org/lp/2.0-SNAPSHOT/lp-2.0-SNAPSHOT.tar.gz"
         uris, s3, _ = self._stage([url])
         s3.head_object.assert_not_called()
-        assert uris == [f"s3://test-glue-assets/{_RUN_PREFIX}/archives/lp-2.0-SNAPSHOT.tar.gz"]
+        assert len(uris) == 1
+        assert uris[0].startswith(f"s3://test-glue-assets/{_RUN_PREFIX}/archives/")
+        assert uris[0].endswith("-lp-2.0-SNAPSHOT.tar.gz")
+
+    def test_same_filename_non_cacheable_archives_do_not_collide(self):
+        uris, s3, _ = self._stage(
+            [
+                "https://files.example.com/v1/data.tar.gz#first",
+                "https://files.example.com/v2/data.tar.gz#second",
+            ]
+        )
+        keys = _uploaded_keys(s3)
+        assert len(keys) == 2
+        assert keys[0] != keys[1]
+        assert uris[0].endswith("#first") and uris[1].endswith("#second")
 
     def test_s3_archive_passes_through(self):
         uris, _, get = self._stage(["s3a://b/lp.tar.gz#lp"])
@@ -383,3 +451,18 @@ class TestDownloadAndCacheArchives:
         get.assert_not_called()
         s3.head_object.assert_not_called()
         assert uris == [f"s3://test-glue-assets/{self._KEY}#lp"]
+
+    @pytest.mark.parametrize(
+        "bad_entry",
+        [
+            f"http://{_CA_HOST}/maven/repo/lp.tar.gz",
+            "http://169.254.169.254/latest/meta-data/",
+            f"https://{_CA_HOST}/maven/repo/../../scala_jars/x.jar",
+            "s3://b/lp.tar.gz#lp --conf spark.driver.extraJavaOptions=-Dx",
+            "s3://b/lp.tar.gz#../escape",
+            "s3://b/lp.tar.gz#a/b",
+        ],
+    )
+    def test_invalid_archive_entries_rejected(self, bad_entry):
+        with pytest.raises(ValueError):
+            self._stage([bad_entry])

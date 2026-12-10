@@ -139,10 +139,13 @@ def _merge_spark_conf(
 def check_archive_support(spark_impl_name: str, spark_archive_paths: str) -> None:
     """Reject ``spark_archive_paths`` on Databricks, which doesn't stage archives yet.
 
-    Templated ``spark_impl_name`` values aren't known yet and are skipped.
+    Templated ``spark_impl_name`` or ``spark_archive_paths`` values aren't
+    known at DAG parse time and are skipped until ``setup_spark_job`` runs.
     """
+    if not spark_archive_paths or "{{" in spark_archive_paths:
+        return
     impl = SparkImpl.__members__.get(spark_impl_name)
-    if spark_archive_paths and impl and impl.get_family() == SparkFamily.DATABRICKS:
+    if impl and impl.get_family() == SparkFamily.DATABRICKS:
         raise ValueError("spark_archive_paths is not supported on Databricks")
 
 

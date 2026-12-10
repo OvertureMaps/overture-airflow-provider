@@ -2607,14 +2607,19 @@ class TestDatabricksWorkspaceAssetStaging:
 
 
 @pytest.mark.parametrize(
-    "spark_impl_name, raises",
-    [("DATABRICKS_v15", True), ("GLUE_v5", False), ("{{ params.SparkImpl }}", False)],
+    "spark_impl_name, archive_paths, raises",
+    [
+        ("DATABRICKS_v15", "s3://b/lp.tar.gz", True),
+        ("DATABRICKS_v15", "{{ params.archives }}", False),
+        ("GLUE_v5", "s3://b/lp.tar.gz", False),
+        ("{{ params.SparkImpl }}", "s3://b/lp.tar.gz", False),
+    ],
 )
-def test_check_archive_support(spark_impl_name, raises):
+def test_check_archive_support(spark_impl_name, archive_paths, raises):
     from overture_airflow_provider.spark_platform_handlers import check_archive_support
 
     if raises:
         with pytest.raises(ValueError, match="not supported on Databricks"):
-            check_archive_support(spark_impl_name, "s3://b/lp.tar.gz")
+            check_archive_support(spark_impl_name, archive_paths)
     else:
-        check_archive_support(spark_impl_name, "s3://b/lp.tar.gz")
+        check_archive_support(spark_impl_name, archive_paths)

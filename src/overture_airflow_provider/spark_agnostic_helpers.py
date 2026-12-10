@@ -5,11 +5,12 @@ files from a private package registry (CodeArtifact) and Maven repositories.
 """
 
 import datetime
+import hashlib
 import os
 import shutil
 import tempfile
 import zipfile
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import boto3
 import requests
@@ -22,17 +23,35 @@ def split_csv(value: str) -> list[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
 
 
+def _is_codeartifact_host(hostname: str | None, codeartifact_maven_repo: str = "") -> bool:
+    """Return True if ``hostname`` is the configured CodeArtifact host."""
+    if not hostname:
+        return False
+    repo_host = urlparse(codeartifact_maven_repo).hostname
+    if repo_host:
+        return hostname == repo_host
+    return hostname.endswith(".amazonaws.com") and ".d.codeartifact." in hostname
+
+
 def _split_auth(url: str, codeartifact_maven_repo: str = "") -> tuple[str, tuple[str, str] | None]:
     """Move credentials out of ``url`` and into a ``requests`` auth tuple.
 
-    URLs without credentials borrow the Maven repo's when they share its host.
+    HTTPS URLs without credentials borrow the Maven repo's when they share
+    its host and port.
     """
     parts = urlparse(url)
-    source = parts if parts.password else urlparse(codeartifact_maven_repo)
-    if not source.password or source.hostname != parts.hostname:
+    if parts.username is not None:
+        clean = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+        return clean, (unquote(parts.username), unquote(parts.password or ""))
+    source = urlparse(codeartifact_maven_repo)
+    if (
+        parts.scheme != "https"
+        or source.username is None
+        or source.hostname != parts.hostname
+        or source.port != parts.port
+    ):
         return url, None
-    clean = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
-    return clean, (source.username, source.password)
+    return url, (unquote(source.username), unquote(source.password or ""))
 
 
 class SparkAgnosticHelper:
@@ -317,8 +336,9 @@ class SparkAgnosticHelper:
         for jar_url in jar_urls:
             if not jar_url.strip():
                 continue
-            filename = os.path.basename(urlparse(jar_url).path)
-            if "codeartifact" in jar_url:
+            parts = urlparse(jar_url)
+            filename = os.path.basename(parts.path)
+            if _is_codeartifact_host(parts.hostname, codeartifact_maven_repo):
                 key = f"scala_jars/codeartifact_cache/{filename}"
                 if object_exists(self.s3_bucket, key, client=self.s3_client):
                     print(f"Found cached JAR in S3: s3://{self.s3_bucket}/{key}")
@@ -346,16 +366,32 @@ class SparkAgnosticHelper:
         """
         uris: list[str] = []
         for entry in archive_paths:
+            if any(c.isspace() or ord(c) < 32 for c in entry):
+                raise ValueError(
+                    f"Archive entry must not contain whitespace or control characters: {entry!r}"
+                )
             url, _, alias = entry.partition("#")
+            if alias and (alias in (".", "..") or any(c in alias for c in ("/", "\\", "#"))):
+                raise ValueError(f"Invalid archive alias: {alias!r}")
             if url.startswith(("s3://", "s3a://")):
                 uris.append(entry)
                 continue
             parts = urlparse(url)
-            cacheable = "codeartifact" in url and "SNAPSHOT" not in url
+            if parts.scheme != "https" or not parts.hostname:
+                raise ValueError(
+                    f"Unsupported archive URI (expected s3://, s3a://, or https://): {entry!r}"
+                )
+            if "\\" in parts.path or any(seg in (".", "..") for seg in parts.path.split("/")):
+                raise ValueError(f"Invalid archive path: {url!r}")
+            cacheable = (
+                _is_codeartifact_host(parts.hostname, codeartifact_maven_repo)
+                and "SNAPSHOT" not in parts.path
+            )
             if cacheable:
                 key = f"archives/codeartifact_cache/{parts.hostname}{parts.path}"
             else:
-                key = f"{self.s3_prefix}/archives/{os.path.basename(parts.path)}"
+                digest = hashlib.sha256(url.encode()).hexdigest()[:12]
+                key = f"{self.s3_prefix}/archives/{digest}-{os.path.basename(parts.path)}"
             if upload and not (
                 cacheable and object_exists(self.s3_bucket, key, client=self.s3_client)
             ):
@@ -367,16 +403,27 @@ class SparkAgnosticHelper:
     def _stream_to_s3(self, url: str, key: str, codeartifact_maven_repo: str = "") -> str:
         """Stream ``url`` into this bucket at ``key`` without writing to local disk.
 
-        Credentials travel in the auth header rather than the URL, so the
-        error messages ``requests`` raises never include the token.
+        Credentials travel in the auth header rather than the URL, and query
+        strings are omitted from logs and errors so tokens and presigned
+        signatures stay out of task logs.
         """
         url, auth = _split_auth(url, codeartifact_maven_repo)
-        with requests.get(url, auth=auth, stream=True, timeout=300) as response:
-            response.raise_for_status()
-            response.raw.decode_content = True
-            self.s3_client.upload_fileobj(response.raw, self.s3_bucket, key)
+        safe_url = url.partition("?")[0]
+        try:
+            with requests.get(url, auth=auth, stream=True, timeout=300) as response:
+                response.raise_for_status()
+                response.raw.decode_content = True
+                self.s3_client.upload_fileobj(response.raw, self.s3_bucket, key)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "HTTP"
+            reason = exc.response.reason if exc.response is not None else "error"
+            raise requests.HTTPError(
+                f"{status} {reason} for url: {safe_url}", response=exc.response
+            ) from None
+        except requests.RequestException:
+            raise requests.RequestException(f"Download failed for url: {safe_url}") from None
         uri = f"s3://{self.s3_bucket}/{key}"
-        print(f"Uploaded {url} to {uri}")
+        print(f"Uploaded {safe_url} to {uri}")
         return uri
 
     def get_codeartifact_maven_repo(

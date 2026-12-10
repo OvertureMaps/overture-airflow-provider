@@ -19,6 +19,7 @@ from overture_airflow_provider.config import (
 )
 from overture_airflow_provider.spark import SparkImpl, SparkSedona
 from overture_airflow_provider.spark_agnostic_helpers import split_csv
+from overture_airflow_provider.spark_platform_handlers import check_archive_support
 
 
 def setup_spark_job(
@@ -92,6 +93,7 @@ def setup_spark_job(
 
     spark_jar_paths_list = split_csv(spark_jar_paths)
     print(f"Using spark jar paths: {spark_jar_paths_list}")
+    check_archive_support(spark_impl_name, spark_archive_paths)
 
     return {
         "job_name": full_job_name,

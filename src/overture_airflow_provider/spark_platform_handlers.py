@@ -142,7 +142,7 @@ def check_archive_support(spark_impl_name: str, spark_archive_paths: str) -> Non
     Templated ``spark_impl_name`` or ``spark_archive_paths`` values aren't
     known at DAG parse time and are skipped until ``setup_spark_job`` runs.
     """
-    if not spark_archive_paths or "{{" in spark_archive_paths:
+    if not spark_archive_paths or any(t in spark_archive_paths for t in ("{{", "{%", "{#")):
         return
     impl = SparkImpl.__members__.get(spark_impl_name)
     if impl and impl.get_family() == SparkFamily.DATABRICKS:

@@ -326,6 +326,10 @@ def build_glue_operator_kwargs(
             "--user-jars-first": "true",
         }
 
+    # Also pass --conf per run: DefaultArguments live on the shared Glue job, so
+    # concurrent runs with different archives would otherwise race on them.
+    if conf_arg:
+        script_args["--conf"] = conf_arg
     if task_instance_key:
         script_args[TASK_INSTANCE_ARG] = task_instance_key
 

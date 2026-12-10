@@ -733,6 +733,17 @@ class TestGlueExecuteJob:
             in conf_str
         )
 
+    @pytest.mark.parametrize("module_name", ["my_module", ""])
+    def test_conf_also_passed_per_run(self, module_name):
+        _, captured = self._run_glue(
+            module_name=module_name,
+            class_name="com.example.Main",
+            extra_spark_conf={"spark.archives": "s3://b/lp.tar.gz#lp"},
+        )
+        conf = captured["call_kwargs"]["script_args"]["--conf"]
+        assert "spark.archives=s3://b/lp.tar.gz#lp" in conf
+        assert conf == captured["call_kwargs"]["create_job_kwargs"]["DefaultArguments"]["--conf"]
+
     def test_scala_conf_format_uses_glue_delimiter(self):
         # Multi-conf string must use " --conf " as delimiter so Glue parses it correctly.
         iceberg_conf = {
@@ -2611,6 +2622,7 @@ class TestDatabricksWorkspaceAssetStaging:
     [
         ("DATABRICKS_v15", "s3://b/lp.tar.gz", True),
         ("DATABRICKS_v15", "{{ params.archives }}", False),
+        ("DATABRICKS_v15", "{% if params.lp %}s3://b/lp.tar.gz{% endif %}", False),
         ("GLUE_v5", "s3://b/lp.tar.gz", False),
         ("{{ params.SparkImpl }}", "s3://b/lp.tar.gz", False),
     ],

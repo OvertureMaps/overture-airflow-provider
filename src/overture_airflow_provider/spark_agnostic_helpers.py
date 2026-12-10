@@ -48,7 +48,7 @@ def _split_auth(url: str, codeartifact_maven_repo: str = "") -> tuple[str, tuple
         parts.scheme != "https"
         or source.username is None
         or source.hostname != parts.hostname
-        or source.port != parts.port
+        or (source.port or 443) != (parts.port or 443)
     ):
         return url, None
     return url, (unquote(source.username), unquote(source.password or ""))
@@ -367,22 +367,23 @@ class SparkAgnosticHelper:
         uris: list[str] = []
         for entry in archive_paths:
             if any(c.isspace() or ord(c) < 32 for c in entry):
-                raise ValueError(
-                    f"Archive entry must not contain whitespace or control characters: {entry!r}"
-                )
+                raise ValueError("Archive entry must not contain whitespace or control characters")
             url, _, alias = entry.partition("#")
-            if alias and (alias in (".", "..") or any(c in alias for c in ("/", "\\", "#"))):
-                raise ValueError(f"Invalid archive alias: {alias!r}")
+            decoded = unquote(alias)
+            if alias and (
+                decoded in (".", "..")
+                or any(c in decoded for c in ("/", "\\", "#"))
+                or any(c.isspace() or ord(c) < 32 for c in decoded)
+            ):
+                raise ValueError("Invalid archive alias")
             if url.startswith(("s3://", "s3a://")):
                 uris.append(entry)
                 continue
             parts = urlparse(url)
             if parts.scheme != "https" or not parts.hostname:
-                raise ValueError(
-                    f"Unsupported archive URI (expected s3://, s3a://, or https://): {entry!r}"
-                )
+                raise ValueError("Unsupported archive URI (expected s3://, s3a://, or https://)")
             if "\\" in parts.path or any(seg in (".", "..") for seg in parts.path.split("/")):
-                raise ValueError(f"Invalid archive path: {url!r}")
+                raise ValueError("Invalid archive path")
             cacheable = (
                 _is_codeartifact_host(parts.hostname, codeartifact_maven_repo)
                 and "SNAPSHOT" not in parts.path
@@ -391,7 +392,7 @@ class SparkAgnosticHelper:
                 key = f"archives/codeartifact_cache/{parts.hostname}{parts.path}"
             else:
                 digest = hashlib.sha256(url.encode()).hexdigest()[:12]
-                key = f"{self.s3_prefix}/archives/{digest}-{os.path.basename(parts.path)}"
+                key = f"{self.s3_prefix}/archives/{digest}/{os.path.basename(parts.path)}"
             if upload and not (
                 cacheable and object_exists(self.s3_bucket, key, client=self.s3_client)
             ):

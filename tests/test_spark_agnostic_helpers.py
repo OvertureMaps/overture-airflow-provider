@@ -332,6 +332,11 @@ class TestCodeArtifactCredentials:
         _, _, get = _stage_jars([url], repo=_CA_REPO)
         get.assert_called_once_with(url, auth=None, stream=True, timeout=300)
 
+    def test_credentials_sent_to_explicit_default_port(self):
+        url = f"https://{_CA_HOST}:443/maven/repo/x.jar"
+        _, _, get = _stage_jars([url], repo=_CA_REPO)
+        get.assert_called_once_with(url, auth=("aws", "TOKEN"), stream=True, timeout=300)
+
     def test_download_error_does_not_include_token(self):
         def not_found(url, **kwargs):
             response = requests.Response()
@@ -427,7 +432,7 @@ class TestDownloadAndCacheArchives:
         s3.head_object.assert_not_called()
         assert len(uris) == 1
         assert uris[0].startswith(f"s3://test-glue-assets/{_RUN_PREFIX}/archives/")
-        assert uris[0].endswith("-lp-2.0-SNAPSHOT.tar.gz")
+        assert uris[0].endswith("/lp-2.0-SNAPSHOT.tar.gz")
 
     def test_same_filename_non_cacheable_archives_do_not_collide(self):
         uris, s3, _ = self._stage(
@@ -461,8 +466,11 @@ class TestDownloadAndCacheArchives:
             "s3://b/lp.tar.gz#lp --conf spark.driver.extraJavaOptions=-Dx",
             "s3://b/lp.tar.gz#../escape",
             "s3://b/lp.tar.gz#a/b",
+            "s3://b/lp.tar.gz#%2e%2e%2fescape",
+            "s3://b/lp.tar.gz#a%20b",
         ],
     )
     def test_invalid_archive_entries_rejected(self, bad_entry):
-        with pytest.raises(ValueError):
-            self._stage([bad_entry])
+        with pytest.raises(ValueError) as exc:
+            self._stage([f"{bad_entry}?X-Amz-Signature=SECRET"])
+        assert "SECRET" not in str(exc.value)

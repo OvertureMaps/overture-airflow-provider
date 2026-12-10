@@ -44,7 +44,7 @@ jobs:
 
       - name: Generate app token
         id: app-token
-        uses: OvertureMaps/workflows/.github/actions/releaser-token@b7c248ccc5c359f79d425e95207d7ebe0358ed80 # v1.0.4
+        uses: OvertureMaps/workflows/.github/actions/releaser-token@8a58b23bf6478fffcc0d2da824b6fa72cb98bd86 # v2.1.0
 
       # `--print` only computes the next version (no commit, tag, or push). When there are no
       # releasable commits it prints the current version, whose tag already exists, so a re-run

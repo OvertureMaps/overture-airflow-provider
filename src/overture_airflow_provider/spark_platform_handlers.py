@@ -28,7 +28,7 @@ from overture_airflow_provider._failures import (
     bounded_tail,
     classify_failure,
 )
-from overture_airflow_provider.spark import SparkFamily
+from overture_airflow_provider.spark import SparkFamily, SparkImpl
 
 # Platform-native terminal state -> canonical state (see _failures). Unknown
 # non-success states fall back to FAILED.
@@ -134,6 +134,27 @@ def _merge_spark_conf(
     if extra_spark_conf:
         merged.update(extra_spark_conf)
     return merged
+
+
+def check_archive_support(spark_impl_name: str, spark_archive_paths: str) -> None:
+    """Reject ``spark_archive_paths`` on Databricks, which doesn't stage archives yet.
+
+    Templated ``spark_impl_name`` or ``spark_archive_paths`` values aren't
+    known at DAG parse time and are skipped until ``setup_spark_job`` runs.
+    """
+    if not spark_archive_paths or any(t in spark_archive_paths for t in ("{{", "{%", "{#")):
+        return
+    impl = SparkImpl.__members__.get(spark_impl_name)
+    if impl and impl.get_family() == SparkFamily.DATABRICKS:
+        raise ValueError("spark_archive_paths is not supported on Databricks")
+
+
+def _merge_spark_archives(spark_conf: dict, archives: list[str] | None) -> dict:
+    """Append staged archives to any ``spark.archives`` the caller already set."""
+    if not archives:
+        return spark_conf
+    existing = [spark_conf["spark.archives"]] if spark_conf.get("spark.archives") else []
+    return {**spark_conf, "spark.archives": ",".join(existing + archives)}
 
 
 _CATALOG_REGISTRATION_KEY = re.compile(r"spark\.sql\.catalog\.([^.]+)")

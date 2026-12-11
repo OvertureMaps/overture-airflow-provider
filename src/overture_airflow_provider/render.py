@@ -46,10 +46,12 @@ from overture_airflow_provider.config import (
 from overture_airflow_provider.iceberg import resolve_iceberg_spark_config
 from overture_airflow_provider.runner_assets import _RUNNER_FILES, _file_sha256, get_runner_path
 from overture_airflow_provider.spark import SparkFamily, SparkImpl, SparkSedona
+from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper, split_csv
 from overture_airflow_provider.spark_platform_handlers import (
     GluePlatformHandler,
     WherobotsPlatformHandler,
     _merge_spark_conf,
+    check_archive_support,
 )
 
 
@@ -141,6 +143,7 @@ def _build_render_setup_info(
     glue_config: GlueConfig,
     databricks_config: DatabricksConfig,
     wherobots_config: WherobotsConfig,
+    spark_archive_paths: str = "",
 ) -> dict:
     """Build setup_info without importing the Airflow-touching ``_setup`` module.
 
@@ -172,7 +175,7 @@ def _build_render_setup_info(
     else:
         resolved_parameters = json.dumps(parameters)
 
-    spark_jar_paths_list = spark_jar_paths.split(",") if spark_jar_paths else []
+    spark_jar_paths_list = split_csv(spark_jar_paths)
 
     return {
         "job_name": full_job_name,
@@ -189,6 +192,7 @@ def _build_render_setup_info(
         "py_pi_client": _StubPyPiClient(),
         "parameters": resolved_parameters,
         "spark_jar_paths": spark_jar_paths_list,
+        "spark_archive_paths": split_csv(spark_archive_paths),
         "s3_assets_bucket": artifact_store.s3_bucket,
         "s3_assets_root": artifact_store.s3_root,
         "job_runner_wheel_prefix": artifact_store.job_runner_wheel_prefix,
@@ -290,7 +294,7 @@ def _stub_package_info_glue(
 
 def _stub_jar_info_glue(setup_info: dict, pre_resolved: dict | None) -> dict:
     if pre_resolved is not None:
-        return pre_resolved
+        return {"archives_s3": _stub_archives_s3(setup_info), **pre_resolved}
     bucket = setup_info["s3_assets_bucket"] or "REPLACE-ME-bucket"
     sedona_packages = ",".join(
         SparkSedona.getSedonaJarPackages(
@@ -301,6 +305,7 @@ def _stub_jar_info_glue(setup_info: dict, pre_resolved: dict | None) -> dict:
     )
     return {
         "jars_s3": f"s3://{bucket}/scala_jars/REPLACE-ME.jar",
+        "archives_s3": _stub_archives_s3(setup_info),
         "sedona_packages": sedona_packages,
         "sedona_module": f"apache-sedona=={setup_info['sedona_version']}",
     }
@@ -323,8 +328,19 @@ def _stub_package_info_wherobots(setup_info: dict, pre_resolved: dict | None) ->
 
 def _stub_jar_info_wherobots(setup_info: dict, pre_resolved: dict | None) -> dict:
     if pre_resolved is not None:
-        return pre_resolved
-    return {"jars_s3": []}
+        return {"archives_s3": _stub_archives_s3(setup_info), **pre_resolved}
+    return {"jars_s3": [], "archives_s3": _stub_archives_s3(setup_info)}
+
+
+def _stub_archives_s3(setup_info: dict) -> list[str]:
+    """Return the S3 URIs archives would be staged to, without touching S3."""
+    helper = SparkAgnosticHelper(
+        job_name=setup_info["job_name"],
+        run_identifier=setup_info["run_identifier"],
+        s3_bucket=setup_info["s3_assets_bucket"] or "REPLACE-ME-bucket",
+        s3_root=setup_info["s3_assets_root"],
+    )
+    return helper.download_and_cache_archives(setup_info["spark_archive_paths"], upload=False)
 
 
 def _glue_cli(
@@ -385,6 +401,7 @@ def render_spark_job(
     dag_id: str = "",
     pre_resolved_package_info: dict | None = None,
     pre_resolved_jar_info: dict | None = None,
+    spark_archive_paths: str = "",
 ) -> RenderResult:
     """Render the platform submission payload without invoking Airflow.
 
@@ -401,6 +418,7 @@ def render_spark_job(
     wherobots_config = wherobots_config or WherobotsConfig()
     iceberg_config = iceberg_config or IcebergConfig()
     extra_spark_conf = extra_spark_conf or {}
+    check_archive_support(spark_impl_name, spark_archive_paths)
 
     setup_info = _build_render_setup_info(
         spark_impl_name=spark_impl_name,
@@ -410,6 +428,7 @@ def render_spark_job(
         job_name=job_name,
         parameters=parameters,
         spark_jar_paths=spark_jar_paths,
+        spark_archive_paths=spark_archive_paths,
         package_registry=package_registry,
         artifact_store=artifact_store,
         glue_config=glue_config,
@@ -578,6 +597,7 @@ def _cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--sedona-version", default="1.7.0")
     parser.add_argument("--python-packages", default="")
     parser.add_argument("--spark-jar-paths", default="")
+    parser.add_argument("--spark-archive-paths", default="")
     parser.add_argument("--parameters", default="{}", help="JSON string or {} for empty.")
     parser.add_argument(
         "--spark-cluster-size",
@@ -616,6 +636,7 @@ def _cli(argv: list[str] | None = None) -> int:
         sedona_version=_pick("sedona_version", args.sedona_version),
         python_packages=_pick("python_packages", args.python_packages),
         spark_jar_paths=_pick("spark_jar_paths", args.spark_jar_paths),
+        spark_archive_paths=_pick("spark_archive_paths", args.spark_archive_paths),
         parameters=parameters,
         extra_spark_conf=_pick("extra_spark_conf", {}),
         spark_cluster_size=_pick("spark_cluster_size", args.spark_cluster_size),

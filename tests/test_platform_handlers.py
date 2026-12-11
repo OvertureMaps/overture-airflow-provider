@@ -330,13 +330,16 @@ class TestGlueDownloadJarsMavenDomain:
 
     def _run(self, setup_info):
         from overture_airflow_provider._glue import download_jars_glue
+        from overture_airflow_provider.spark_agnostic_helpers import SparkAgnosticHelper
 
-        with patch("overture_airflow_provider._glue.SparkAgnosticHelper") as helper_cls:
-            helper = helper_cls.return_value
-            helper.get_codeartifact_maven_repo.return_value = ""
-            with pytest.raises(AirflowException, match="Maven repo URL is empty"):
-                download_jars_glue(setup_info, spark_jar_paths=[])
-        return helper.get_codeartifact_maven_repo.call_args.kwargs
+        with (
+            patch.object(
+                SparkAgnosticHelper, "get_codeartifact_maven_repo", return_value=""
+            ) as get_repo,
+            pytest.raises(AirflowException, match="Maven repo URL is empty"),
+        ):
+            download_jars_glue(setup_info, spark_jar_paths=[])
+        return get_repo.call_args.kwargs
 
     def test_uses_maven_domain_when_set(self):
         info = _glue_setup_info()
@@ -729,6 +732,17 @@ class TestGlueExecuteJob:
             "spark.sql.catalog.iceberg_catalog.uri=https://glue.us-west-2.amazonaws.com/iceberg"
             in conf_str
         )
+
+    @pytest.mark.parametrize("module_name", ["my_module", ""])
+    def test_conf_also_passed_per_run(self, module_name):
+        _, captured = self._run_glue(
+            module_name=module_name,
+            class_name="com.example.Main",
+            extra_spark_conf={"spark.archives": "s3://b/lp.tar.gz#lp"},
+        )
+        conf = captured["call_kwargs"]["script_args"]["--conf"]
+        assert "spark.archives=s3://b/lp.tar.gz#lp" in conf
+        assert conf == captured["call_kwargs"]["create_job_kwargs"]["DefaultArguments"]["--conf"]
 
     def test_scala_conf_format_uses_glue_delimiter(self):
         # Multi-conf string must use " --conf " as delimiter so Glue parses it correctly.
@@ -2601,3 +2615,23 @@ class TestDatabricksWorkspaceAssetStaging:
             max_timeout_hours="1",
         )
         assert built["notebook_task"]["notebook_path"] == f"{self._SCRIPTS}/job_runner_databricks"
+
+
+@pytest.mark.parametrize(
+    "spark_impl_name, archive_paths, raises",
+    [
+        ("DATABRICKS_v15", "s3://b/lp.tar.gz", True),
+        ("DATABRICKS_v15", "{{ params.archives }}", False),
+        ("DATABRICKS_v15", "{% if params.lp %}s3://b/lp.tar.gz{% endif %}", False),
+        ("GLUE_v5", "s3://b/lp.tar.gz", False),
+        ("{{ params.SparkImpl }}", "s3://b/lp.tar.gz", False),
+    ],
+)
+def test_check_archive_support(spark_impl_name, archive_paths, raises):
+    from overture_airflow_provider.spark_platform_handlers import check_archive_support
+
+    if raises:
+        with pytest.raises(ValueError, match="not supported on Databricks"):
+            check_archive_support(spark_impl_name, archive_paths)
+    else:
+        check_archive_support(spark_impl_name, archive_paths)

@@ -34,6 +34,7 @@ SERIALIZABLE_KEYS = (
     "run_identifier",
     "parameters",
     "spark_jar_paths",
+    "spark_archive_paths",
     "s3_assets_bucket",
     "s3_assets_root",
     "job_runner_wheel_prefix",

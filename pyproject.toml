@@ -52,6 +52,7 @@ dependencies = [
     "boto3",
     "overture-core>=2.3.0,<3.0.0",
     "overture-serverless>=1.0.0",
+    "requests>=2.31",
 ]
 
 [project.optional-dependencies]

@@ -18,6 +18,8 @@ from overture_airflow_provider.config import (
     WherobotsConfig,
 )
 from overture_airflow_provider.spark import SparkImpl, SparkSedona
+from overture_airflow_provider.spark_agnostic_helpers import split_csv
+from overture_airflow_provider.spark_platform_handlers import check_archive_support
 
 
 def setup_spark_job(
@@ -33,6 +35,7 @@ def setup_spark_job(
     glue_config: GlueConfig | None = None,
     databricks_config: DatabricksConfig | None = None,
     wherobots_config: WherobotsConfig | None = None,
+    spark_archive_paths: str = "",
 ) -> dict:
     """Initialize Spark job environment and return a flat ``setup_info`` dict.
 
@@ -88,8 +91,9 @@ def setup_spark_job(
         resolved_parameters = json.dumps(parameters)
     print(f"Using parameters: {resolved_parameters}")
 
-    spark_jar_paths_list = spark_jar_paths.split(",") if spark_jar_paths else []
+    spark_jar_paths_list = split_csv(spark_jar_paths)
     print(f"Using spark jar paths: {spark_jar_paths_list}")
+    check_archive_support(spark_impl_name, spark_archive_paths)
 
     return {
         "job_name": full_job_name,
@@ -106,6 +110,7 @@ def setup_spark_job(
         "py_pi_client": py_pi_client,
         "parameters": resolved_parameters,
         "spark_jar_paths": spark_jar_paths_list,
+        "spark_archive_paths": split_csv(spark_archive_paths),
         # Flattened from config objects for XCom-safe downstream access
         "s3_assets_bucket": artifact_store.s3_bucket,
         "s3_assets_root": artifact_store.s3_root,

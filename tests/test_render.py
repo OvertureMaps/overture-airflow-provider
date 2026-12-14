@@ -496,21 +496,30 @@ _STAGED_ARCHIVE = (
 )
 
 
-@pytest.mark.parametrize("spark_impl_name", ["GLUE_v5", "WHEROBOTS_v1_5_0"])
-def test_render_appends_staged_archives_to_spark_archives(spark_impl_name):
+def test_render_wherobots_appends_staged_archives_to_spark_archives():
     result = render_spark_job(
-        spark_impl_name=spark_impl_name,
+        spark_impl_name="WHEROBOTS_v1_5_0",
         spark_archive_paths=_CA_ARCHIVE,
         extra_spark_conf={"spark.archives": "s3://b/mine.tar.gz#mine"},
         artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
         **_COMMON_KWARGS,
     )
     expected = f"s3://b/mine.tar.gz#mine,{_STAGED_ARCHIVE}"
-    if spark_impl_name == "GLUE_v5":
-        conf = result.submit_payload["create_job_kwargs"]["DefaultArguments"]["--conf"]
-        assert f"spark.archives={expected}" in conf
-    else:
-        assert result.operator_kwargs["environment"]["sparkConfigs"]["spark.archives"] == expected
+    assert result.operator_kwargs["environment"]["sparkConfigs"]["spark.archives"] == expected
+
+
+def test_render_glue_pyspark_routes_archives_via_extra_spark_conf():
+    result = render_spark_job(
+        spark_impl_name="GLUE_v5",
+        spark_archive_paths=_CA_ARCHIVE,
+        extra_spark_conf={"spark.archives": "s3://b/mine.tar.gz#mine"},
+        artifact_store=ArtifactStoreConfig(s3_bucket="assets"),
+        **_COMMON_KWARGS,
+    )
+    expected = f"s3://b/mine.tar.gz#mine,{_STAGED_ARCHIVE}"
+    script_args = result.submit_payload["script_args"]
+    assert "spark.archives" not in script_args.get("--conf", "")
+    assert json.loads(script_args["--extra_spark_conf"])["spark.archives"] == expected
 
 
 def test_render_rejects_archives_on_databricks():

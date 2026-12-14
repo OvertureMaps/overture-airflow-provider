@@ -738,11 +738,32 @@ class TestGlueExecuteJob:
         _, captured = self._run_glue(
             module_name=module_name,
             class_name="com.example.Main",
-            extra_spark_conf={"spark.archives": "s3://b/lp.tar.gz#lp"},
+            extra_spark_conf={"spark.sql.shuffle.partitions": "200"},
         )
         conf = captured["call_kwargs"]["script_args"]["--conf"]
-        assert "spark.archives=s3://b/lp.tar.gz#lp" in conf
+        assert "spark.sql.shuffle.partitions=200" in conf
         assert conf == captured["call_kwargs"]["create_job_kwargs"]["DefaultArguments"]["--conf"]
+
+    @pytest.mark.parametrize("module_name", ["my_module", ""])
+    def test_archives_kept_out_of_conf_only_when_glue_builds_a_python_venv(self, module_name):
+        # Glue 5 ships --additional-python-modules via spark.archives, so a
+        # --conf spark.archives=... would replace that venv on executors.
+        _, captured = self._run_glue(
+            module_name=module_name,
+            class_name="com.example.Main",
+            extra_spark_conf={"spark.archives": "s3://b/lp.tar.gz#lp"},
+        )
+        default_args = captured["call_kwargs"]["create_job_kwargs"]["DefaultArguments"]
+        script_args = captured["call_kwargs"]["script_args"]
+        is_pyspark = bool(module_name)
+        assert ("--additional-python-modules" in default_args) is is_pyspark
+        assert (
+            "spark.archives=s3://b/lp.tar.gz#lp" in default_args.get("--conf", "")
+        ) is not is_pyspark
+        assert script_args.get("--conf") == default_args.get("--conf")
+        if is_pyspark:
+            extra = json.loads(script_args["--extra_spark_conf"])
+            assert extra["spark.archives"] == "s3://b/lp.tar.gz#lp"
 
     def test_scala_conf_format_uses_glue_delimiter(self):
         # Multi-conf string must use " --conf " as delimiter so Glue parses it correctly.

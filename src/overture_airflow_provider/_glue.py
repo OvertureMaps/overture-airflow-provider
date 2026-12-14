@@ -56,16 +56,25 @@ _GLUE_SCALA_CONF_EXCLUDE = frozenset(
     }
 )
 
+# Glue 5 ships the --additional-python-modules venv to executors via spark.archives.
+# Passing --conf spark.archives=... on PySpark jobs overwrites Glue's venv entry;
+# job_runner_glue.py registers archives at runtime via SparkContext.addArchive instead.
+_GLUE_PYSPARK_CONF_EXCLUDE = _GLUE_SCALA_CONF_EXCLUDE | {"spark.archives"}
 
-def _conf_default_arg(spark_conf_dict: dict) -> str | None:
+
+def _conf_default_arg(
+    spark_conf_dict: dict,
+    *,
+    exclude: frozenset[str] = _GLUE_SCALA_CONF_EXCLUDE,
+) -> str | None:
     """Build Glue's native ``--conf`` DefaultArgument string from a Spark conf dict.
 
     Excludes keys Glue can't honor at session-creation time (Maven coords, java
-    options). Returns ``None`` when nothing is left to inject. Used by both the
-    Scala and PySpark paths so catalogs/extensions register identically at
-    SparkSession bootstrap.
+    options, and ``spark.archives`` on PySpark jobs). Returns ``None`` when
+    nothing is left to inject. Used by both the Scala and PySpark paths so
+    catalogs/extensions register identically at SparkSession bootstrap.
     """
-    filtered = {k: v for k, v in spark_conf_dict.items() if k not in _GLUE_SCALA_CONF_EXCLUDE}
+    filtered = {k: v for k, v in spark_conf_dict.items() if k not in exclude}
     if not filtered:
         return None
     return " --conf ".join(f"{k}={v}" for k, v in filtered.items())
@@ -266,7 +275,8 @@ def build_glue_operator_kwargs(
         "--datalake-formats": "iceberg",
     }
 
-    if additional_modules:
+    # Scala jobs don't need a Python venv, and without one Glue leaves spark.archives to us.
+    if module_name and additional_modules:
         glue_job_default_args["--additional-python-modules"] = ", ".join(additional_modules)
 
     spark_conf_dict = _merge_spark_archives(
@@ -280,7 +290,7 @@ def build_glue_operator_kwargs(
         # Glue (not the runner) builds the session for PySpark jobs too, so legacy
         # SparkSedonaJob.run() implementations that don't accept a `spark` kwarg still get
         # the named catalogs. --extra_spark_conf is kept as the documented runner contract.
-        conf_arg = _conf_default_arg(spark_conf_dict)
+        conf_arg = _conf_default_arg(spark_conf_dict, exclude=_GLUE_PYSPARK_CONF_EXCLUDE)
         if conf_arg:
             glue_job_default_args["--conf"] = conf_arg
         script_args = {

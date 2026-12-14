@@ -1,7 +1,11 @@
 """Tests for runner_assets and bundled runner scripts."""
 
 import base64
+import json
 import pathlib
+import runpy
+import sys
+import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -105,6 +109,59 @@ def test_glue_runner_sedona_path_does_not_inject_spark_kwarg():
     source = p.read_text(encoding="utf-8")
     # The SparkSedonaJob path must be an elif, not nested inside the spark-injection block.
     assert 'elif hasattr(instance, "init_spark_for_platform"):' in source
+
+
+def _run_glue_runner(monkeypatch, job_cls, extra_spark_conf):
+    spark = MagicMock()
+    glue_utils = types.SimpleNamespace(
+        getResolvedOptions=lambda *_: {
+            "module_name": "fake_job_mod",
+            "class_name": "Job",
+            "params": "{}",
+            "extra_spark_conf": json.dumps(extra_spark_conf),
+        }
+    )
+    pyspark_sql = types.SimpleNamespace(SparkSession=MagicMock())
+    pyspark_sql.SparkSession.builder.getOrCreate.return_value = spark
+    for name, mod in {
+        "awsglue": types.SimpleNamespace(utils=glue_utils),
+        "awsglue.utils": glue_utils,
+        "pyspark": types.SimpleNamespace(sql=pyspark_sql),
+        "pyspark.sql": pyspark_sql,
+        "fake_job_mod": types.SimpleNamespace(Job=job_cls),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    runpy.run_path(str(get_runner_path("glue")), run_name="__main__")
+    return spark
+
+
+class _SparkKwargJob:
+    def run(self, params, spark):
+        pass
+
+
+class _SedonaJob:
+    seen_conf = None
+
+    def init_spark_for_platform(self, extra_spark_conf):
+        _SedonaJob.seen_conf = json.loads(extra_spark_conf)
+
+    def run(self, params):
+        pass
+
+
+@pytest.mark.parametrize("job_cls", [_SparkKwargJob, _SedonaJob])
+def test_glue_runner_adds_archives_instead_of_setting_conf(monkeypatch, job_cls):
+    conf = {"spark.x": "1", "spark.archives": "s3://b/a.tar.gz#a, s3a://b/b.tar.gz#b"}
+    spark = _run_glue_runner(monkeypatch, job_cls, conf)
+    if job_cls is _SedonaJob:
+        assert _SedonaJob.seen_conf == {"spark.x": "1"}
+    else:
+        spark.conf.set.assert_called_once_with("spark.x", "1")
+    assert [c.args[0] for c in spark.sparkContext.addArchive.call_args_list] == [
+        "s3a://b/a.tar.gz#a",
+        "s3a://b/b.tar.gz#b",
+    ]
 
 
 def test_databricks_runner_dual_mode():

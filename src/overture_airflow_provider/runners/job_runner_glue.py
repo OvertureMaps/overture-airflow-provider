@@ -13,10 +13,13 @@ Args (resolved via ``awsglue.utils.getResolvedOptions``):
         active ``SparkSession`` when ``run()`` accepts a ``spark`` keyword
         argument, or forwarded to ``init_spark_for_platform()`` for
         ``SparkSedonaJob``-style classes that initialise Spark internally.
+        ``spark.archives`` is applied via ``SparkContext.addArchive`` instead, so
+        it appends to Glue's own venv archive rather than replacing it.
 """
 
 import inspect
 import json
+import re
 import sys
 from importlib import import_module
 
@@ -29,7 +32,11 @@ args = getResolvedOptions(
 module_name = args["module_name"]
 class_name = args["class_name"]
 params = args["params"]
-extra_spark_conf_raw = args.get("extra_spark_conf") or "{}"
+extra_spark_conf = json.loads(args.get("extra_spark_conf") or "{}")
+spark_archives = [
+    a.strip() for a in extra_spark_conf.pop("spark.archives", "").split(",") if a.strip()
+]
+extra_spark_conf_raw = json.dumps(extra_spark_conf)
 
 # Print installed packages to aid cluster debugging.
 try:
@@ -57,11 +64,18 @@ if "spark" in sig.parameters:
     from pyspark.sql import SparkSession
 
     spark = SparkSession.builder.getOrCreate()
-    for k, v in json.loads(extra_spark_conf_raw).items():
+    for k, v in extra_spark_conf.items():
         spark.conf.set(k, v)
     run_kwargs["spark"] = spark
 elif hasattr(instance, "init_spark_for_platform"):
     instance.init_spark_for_platform(extra_spark_conf=extra_spark_conf_raw)
+
+if spark_archives:
+    from pyspark.sql import SparkSession
+
+    sc = SparkSession.builder.getOrCreate().sparkContext
+    for archive in spark_archives:
+        sc.addArchive(re.sub(r"^s3://", "s3a://", archive))
 
 result = instance.run(**run_kwargs)
 
